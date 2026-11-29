@@ -1,0 +1,11 @@
+{
+  "name": "crosscheck-harnesses",
+  "private": true,
+  "description": "The Claude Code and Codex harnesses and their ACP adapters, at exact versions, for the crew image.",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.113.0",
+    "@agentclientprotocol/codex-acp": "2.12.1",
+    "@anthropic-ai/claude-code": "2.1.332",
+    "@openai/codex": "0.172.0"
+  }
+}
