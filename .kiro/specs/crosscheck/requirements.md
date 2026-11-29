@@ -1,0 +1,295 @@
+# Requirements: Crosscheck
+
+## Introduction
+
+Crosscheck is a Kiro Crew app (Crew 0.13.1) that runs a repo's Kiro spec one task at a time. For the next
+open task in `tasks.md`, a Kiro worker builds it on a task branch, a script runs the repo's check command,
+and a worker on another lab's harness (Codex or Claude Code) reviews the diff against the task, read only.
+The review ends with a verdict. If the verdict asks for changes, Kiro fixes them once and the gate step and
+review run again. A person approves before anything is marked done or merged. A ledger records which
+harness and model did each step, and a dashboard page shows it.
+
+Scope is the loop in section 1 of `docs/plan.md` and nothing beyond it. Crosscheck never commits, pushes or
+merges: the owner and Claude Code land changes outside Crosscheck, behind the landing gate.
+
+Crew's Claude Code and Codex backends and its worker-harness option (the `session_harness` feature preview)
+are Experimental. Every requirement that depends on them names the fallback.
+
+## Glossary
+
+- **Crosscheck app**: the Crew app this spec describes, installed with `kirocrew app install`.
+- **Spec**: a folder under `.kiro/specs/<name>/` holding `requirements.md`, `design.md` and `tasks.md`.
+- **Task**: a top-level checkbox item in `tasks.md`, with its sub-tasks as one unit of work.
+- **Open task**: the first top-level task whose checkbox is empty (`[ ]`).
+- **Task branch**: the git branch the owner has checked out for the task. Crosscheck never creates or
+  switches branches.
+- **Check command**: the command the gate step runs to test the repo. Default `python3 -m unittest discover`.
+- **Gate step**: the Crosscheck script that runs the check command. It calls no model. Not the same as the
+  **landing gate** (`local-ci/gate.sh`), which runs on the Mac after Claude Code commits.
+- **Harness**: the agent runtime a worker runs on: `kiro`, `codex` or `claude`.
+- **Builder**: the Kiro worker (`crosscheck-builder`) that builds and fixes a task.
+- **Reviewer**: the worker (`crosscheck-reviewer`) on Codex or Claude Code that reviews a task read only.
+- **Verdict**: the last line of a review, exactly `VERDICT: PASS` or `VERDICT: NEEDS_CHANGES`.
+- **Findings**: the review text before the verdict line.
+- **Guard**: the Crew hook script that denies git writes, reads of sign-in files and writes outside the repo.
+- **Ledger**: Crosscheck's append-only record of runs, steps, gate results, verdicts and approvals.
+- **Workflow**: a saved Crew workflow whose steps call `ctx.agent(..., backend=...)` and `ctx.approve(...)`.
+- **Conductor fallback**: the same loop run by a Conductor-mode chat that dispatches workers with
+  `session_create`, used when the workflow route fails spike S2.
+- **Spike**: a recorded check (S1 to S3 in `docs/plan.md` section 3) of an untested Crew route.
+- **Experimental**: a Crew feature the Crew docs or the plan mark as a preview.
+
+## Requirements
+
+### Requirement 1: Pick the next open task
+
+**User story:** As the owner, I want Crosscheck to read a repo's spec and pick the next open task, so that
+each run works on exactly one task.
+
+#### Acceptance criteria
+
+1. WHEN a run starts with a spec folder, THE Crosscheck app SHALL parse that folder's `tasks.md` and select the
+   first top-level task whose checkbox is `[ ]`.
+2. WHEN the selected task cites requirement numbers, THE Crosscheck app SHALL read the cited requirements and
+   criteria from the same spec's `requirements.md`.
+3. IF every top-level task is checked, THEN THE Crosscheck app SHALL end the run with outcome `no_open_task`
+   and start no worker.
+4. IF `tasks.md` or `requirements.md` is missing, or a cited requirement number does not exist, THEN THE
+   Crosscheck app SHALL end the run with a named error and start no worker.
+5. IF the repo's current branch is unreadable or is a protected branch (default `main`), THEN THE Crosscheck
+   app SHALL end the run with outcome `wrong_branch` and start no worker.
+6. THE Crosscheck app SHALL find the repo by walking up from the given path, or from the hook event's `cwd`
+   when the hook input has one, to the nearest directory that has a `.git`, and SHALL use the `--root` path
+   when none is found. A repo nested inside another repo is its own repo, and its branch is read from its
+   own `.git/HEAD`.
+
+### Requirement 2: Build the task with a Kiro worker
+
+**User story:** As the owner, I want a Kiro worker to build the task with the repo's steering loaded, so that
+the plan stays inside Kiro.
+
+#### Acceptance criteria
+
+1. WHEN a task is selected, THE Crosscheck app SHALL start a builder on the `kiro` harness with the repo as its
+   working directory, so the repo's steering and `AGENTS.md` load.
+2. THE Crosscheck app SHALL give the builder the task text, the cited requirements and the instruction to
+   write tests before code.
+3. THE Crosscheck app SHALL NOT let the builder commit, push or change branches.
+4. IF the builder step ends with no result, THEN THE Crosscheck app SHALL record the step as `failed` and end
+   the run with outcome `failed`.
+
+### Requirement 3: Run the check command in a gate step
+
+**User story:** As the owner, I want a script to run the repo's tests after each build, so that review time and
+credits are not spent on code that fails its own tests.
+
+#### Acceptance criteria
+
+1. WHEN the builder or a fix step finishes, THE Crosscheck app SHALL run the check command from the repo root
+   in a script step that calls no model.
+2. THE Crosscheck app SHALL run the check command with no shell, a scrubbed environment, a temporary `HOME`
+   and a timeout, and SHALL record the exit code and the last 200 lines of output.
+3. IF the check command exits non-zero or times out, THEN THE Crosscheck app SHALL record the gate result as
+   `failed` and SHALL NOT start a reviewer for that round.
+4. IF the check command cannot be started, THEN THE Crosscheck app SHALL record the gate result as `error`
+   with the reason.
+5. THE Crosscheck app SHALL provide `local-ci/app-test.sh`, which runs `python3 -m unittest discover` from the
+   repo root and exits non-zero on failure or when no tests run.
+
+### Requirement 4: Review on another lab's harness, read only
+
+**User story:** As the owner, I want a reviewer from a different lab than the builder, so that I get an
+independent second opinion.
+
+#### Acceptance criteria
+
+1. WHEN the gate result is `passed`, THE Crosscheck app SHALL start a reviewer on the harness named by the run's
+   `reviewer` argument, which SHALL be `codex` or `claude` and never `kiro`.
+2. THE Crosscheck app SHALL give the reviewer only the task text, the cited requirements and the diff, and
+   SHALL start the reviewer in a fresh session with no builder chat.
+3. THE Crosscheck app SHALL start the reviewer with a read-only tool list that has no write or shell tool.
+4. WHEN a review step ends, THE Crosscheck app SHALL compare a fingerprint of the repo files that git tracks or
+   would add (not git-ignored files) taken before the review with one taken after, and IF they differ, THEN THE Crosscheck app SHALL discard the review, record
+   the step as `failed` with reason `tree_changed`, and end the run with outcome `failed`.
+5. IF the `reviewer` argument is `claude` and spike S1 failed, THEN THE Crosscheck app SHALL refuse the
+   argument and use `codex`.
+
+### Requirement 5: Verdict contract
+
+**User story:** As the owner, I want every review to end in a machine-readable verdict, so that the loop never
+guesses whether a review passed.
+
+#### Acceptance criteria
+
+1. THE Crosscheck app SHALL instruct the reviewer to end with a last non-empty line that is exactly
+   `VERDICT: PASS` or `VERDICT: NEEDS_CHANGES`.
+2. WHEN the reviewer's turn ends and its last non-empty line is not a verdict line, THE Crosscheck app SHALL
+   block the stop through the reviewer's `Stop` hook with a reason that asks for the verdict line.
+3. IF the `Stop` hook has blocked twice in one reviewer session, THEN THE Crosscheck app SHALL allow the stop
+   so the session cannot loop.
+4. WHEN a review ends, THE Crosscheck app SHALL parse the verdict from the last non-empty line only and keep
+   the text before it as findings.
+5. IF a review ends with no valid verdict line, THEN THE Crosscheck app SHALL send one follow-up asking for
+   the verdict line, and IF the second reply still has none, THEN THE Crosscheck app SHALL record the
+   verdict as `none` and end the run with outcome `needs_human`. A missing verdict SHALL NOT count as PASS.
+
+### Requirement 6: One fix round
+
+**User story:** As the owner, I want Kiro to fix review findings once, with a failing test first, so that
+review feedback is acted on without an open-ended loop.
+
+#### Acceptance criteria
+
+1. WHEN round 1 ends with a failed gate result or a verdict of `NEEDS_CHANGES`, THE Crosscheck app SHALL start
+   a fix step on the `kiro` harness with the failing output or the findings, and the instruction to write a
+   failing test first.
+2. WHEN the fix step ends, THE Crosscheck app SHALL run the gate step and, if it passed, the review once more
+   as round 2.
+3. THE Crosscheck app SHALL run at most one fix step per task.
+4. IF round 2 ends with a failed gate result, a verdict of `NEEDS_CHANGES` or no verdict, THEN THE Crosscheck
+   app SHALL end the run with outcome `needs_human`, mark nothing done, and ask for no approval.
+
+### Requirement 7: A person approves before anything is marked done
+
+**User story:** As the owner, I want nothing to be marked done or merged without my approval, so that I stay
+in control of landing.
+
+#### Acceptance criteria
+
+1. WHEN the gate result is `passed` and the verdict is `PASS`, THE Crosscheck app SHALL ask the person for
+   approval through `ctx.approve`, with a prompt that shows the task, gate result, verdict and findings.
+2. WHILE approval is pending, THE Crosscheck app SHALL NOT change `tasks.md`.
+3. WHEN the person approves, THE Crosscheck app SHALL tick the task's checkbox and its sub-task checkboxes in
+   `tasks.md`, record the approval in the ledger, and end the run with outcome `approved`.
+4. WHEN the person declines, THE Crosscheck app SHALL leave `tasks.md` unchanged, record the decision, and
+   end the run with outcome `rejected`.
+5. THE Crosscheck app SHALL NOT commit, push, merge or open a pull request. Landing is done by the owner and
+   Claude Code outside Crosscheck.
+
+### Requirement 8: Guard as a Crew hook
+
+**User story:** As the owner, I want the guard to ship with the app as a Crew hook, so that workers cannot
+commit, leak sign-ins or write outside the repo, even though Crew ignores a repo's `.kiro/hooks`.
+
+#### Acceptance criteria
+
+1. WHEN a tool call is about to run, THE guard SHALL deny it with exit code 2 and a reason on stderr if it is
+   a git commit, push, reset, rebase, merge, cherry-pick, revert, am, tag, update-ref, commit-tree,
+   filter-branch, replace or notes, a git stash in any form except `list` and `show`, a git branch with `-d`,
+   `-D`, `-m`, `-M`, `-c`, `-C` or `-f`, a git checkout or switch of a branch other than the current one, or
+   any git command carrying a force flag.
+2. THE guard SHALL deny, with exit code 2 and a reason, a read, write or search tool call whose path argument
+   names `~/.claude/.credentials.json`, `~/.codex/auth.json` or a path under `~/.local/share/kiro-cli`, and a
+   shell tool call whose command string names one, in any spelling of the home directory. THE guard SHALL NOT
+   scan file content (`content`, `file_text`, `new_str`, `old_str` or patch bodies), so a worker can write
+   tests and docs that mention these paths.
+3. THE guard SHALL deny, with exit code 2 and a reason, a file write whose resolved path is outside
+   `/work/crosscheck`, including paths that escape through `..` or a symlink.
+4. THE guard SHALL exit 0 for every other tool call.
+5. IF the guard cannot parse its input or hits an internal error, THEN THE guard SHALL exit 2 (fail closed).
+6. THE Crosscheck app SHALL attach the guard as a `preToolUse` hook on each of its agents, and SHALL provide
+   an installer that adds the guard as a Hooks-page entry in `~/.kiro/crew/hooks.json`.
+7. THE Crosscheck app SHALL record, in `docs/spikes.md`, whether the guard fires for Kiro, Codex and Claude
+   Code workers (spike S3), and the writeup SHALL state the result as found.
+
+### Requirement 9: Ledger
+
+**User story:** As the owner, I want one ledger across harnesses, so that I can see who did what for each task.
+
+#### Acceptance criteria
+
+1. WHEN a run starts, a step ends, an approval is decided or a run ends, THE Crosscheck app SHALL append one
+   JSON line to the ledger.
+2. THE Crosscheck app SHALL record for each step its name, round, harness, model, status, start and end time,
+   and Kiro credits (null until supplied).
+3. THE Crosscheck app SHALL record for a gate step the check command, exit code and output tail, and for a
+   review step the verdict, findings and the requirement numbers it cited.
+4. THE Crosscheck app SHALL truncate stored text to a fixed limit and redact credential-shaped strings before
+   writing.
+5. THE Crosscheck app SHALL provide a command that sets a step's Kiro credits from a reading the owner or
+   Claude Code supplies, because the Crew docs read for this spec give no per-step credit figure.
+6. WHEN a ledger line cannot be parsed, THE Crosscheck app SHALL skip it, count it, and keep reading.
+7. THE Crosscheck app SHALL NOT store chat transcripts, tokens or sign-in data in the ledger.
+
+### Requirement 10: Dashboard page
+
+**User story:** As the owner, I want a page that shows each task's ledger, so that I can read a run without
+opening the files.
+
+#### Acceptance criteria
+
+1. WHEN the owner opens the Crosscheck page, THE Crosscheck app SHALL list tasks newest first with outcome,
+   gate result, verdict and Kiro credits.
+2. WHEN the owner opens a task, THE Crosscheck app SHALL show its steps with harness and model per step, the
+   gate output tail, the findings and the approval decision.
+3. THE Crosscheck app SHALL label harness and model as requested values, unless a documented read of Crew's
+   session tree supplies the observed backend.
+4. THE Crosscheck app SHALL serve the page data from a read-only backend that verifies each request with
+   `verify_proxy_request` and declares only the permissions it uses.
+5. IF the ledger file is missing or empty, THEN THE Crosscheck app SHALL show an empty state, not an error.
+
+### Requirement 11: Run the loop as a Crew workflow, with a conductor fallback
+
+**User story:** As the owner, I want the loop saved as a Crew workflow, so that each step picks its harness and
+I can watch and restart it.
+
+#### Acceptance criteria
+
+1. WHEN spike S2 passes, THE Crosscheck app SHALL run the per-task loop as a saved workflow whose agent steps
+   pass `backend=` (`kiro` for build and fix, `codex` or `claude` for review) and whose merge gate is
+   `ctx.approve`.
+2. WHEN spike S2 fails, THE Crosscheck app SHALL run the same loop from the `crosscheck-conductor` agent in a
+   Conductor-mode chat, dispatching workers with `session_create` (always naming `agent` and `backend`) and
+   `session_send`.
+3. THE Crosscheck app SHALL run its non-model steps (next task, gate, review prompt, verdict parse, tick,
+   ledger append) through one command line, `python3 -m crosscheck.cli`, in both routes.
+4. IF the workflow script cannot run a subprocess itself, THEN THE Crosscheck app SHALL run each command line
+   through a Kiro step restricted to the shell tool, and SHALL record that step's credits as overhead.
+5. IF `ctx.agent` raises `BudgetExceeded`, THEN THE Crosscheck app SHALL record the step as `failed` with
+   reason `budget_exceeded` and end the run with outcome `failed`.
+6. THE Crosscheck app SHALL mark the worker-harness option and the Claude Code and Codex backends as
+   Experimental in its README and writeup.
+
+### Requirement 12: Spikes before the build
+
+**User story:** As the owner, I want the two untested routes proven first, so that the design rests on
+evidence.
+
+#### Acceptance criteria
+
+1. THE Crosscheck app SHALL record spikes S1, S2 and S3 in `docs/spikes.md`, each with what was run, the
+   evidence, a PASS or FAIL, the limits of the result and the Kiro credit delta.
+2. WHEN a spike fails, THE Crosscheck app SHALL apply its fallback: reviewer on Codex only for S1, conductor
+   dispatch for S2.
+3. THE spike record SHALL contain no token, key or sign-in data.
+
+### Requirement 13: Install from a git URL
+
+**User story:** As a Crew user, I want to install Crosscheck from its git URL, so that I can try it without
+copying files.
+
+#### Acceptance criteria
+
+1. THE Crosscheck app SHALL keep a valid `app.json` at the repo root so that
+   `kirocrew app install <git URL>` finds it.
+2. WHEN the app is installed and trusted, THE Crosscheck app SHALL register its three agents and its page.
+3. THE README SHALL list the install, trust, enable and guard-install commands in order, and name that the
+   backend is third-party code that needs trust.
+4. THE README SHALL state that this version supports only the repo mounted at `/work/crosscheck` in the crew
+   container, because the guard and stop hook commands use that path. IF the app is installed from its git
+   URL at another path, THEN the hooks cannot start and the guard fails closed (denies every tool call).
+
+### Requirement 14: Sample spec, README and writeup
+
+**User story:** As a judge or Crew user, I want a small sample spec and an honest writeup, so that I can run the
+loop and judge the claims.
+
+#### Acceptance criteria
+
+1. THE Crosscheck app SHALL ship a sample repo under `examples/` with a three-task spec, offline tests and a
+   check command.
+2. THE writeup SHALL answer "why route Codex and Claude through Kiro?" with each reason in `docs/plan.md`
+   section 2 and the limit beside it, and SHALL quote spike results only as recorded.
+3. THE writeup SHALL state that nothing merges without approval, that Crosscheck does not commit, and what
+   was not tested.
+4. THE README and writeup SHALL contain no em dash, en dash, token, key or credential.

@@ -1,0 +1,383 @@
+# Design: Crosscheck
+
+## Overview
+
+Crosscheck is a Kiro Crew 0.13.1 app. Its logic lives in small, stdlib-only Python modules that are unit
+tested offline. Crew supplies the harnesses, the workflow runner, the hooks and the dashboard. A thin
+workflow script (or, as fallback, a conductor agent) strings the modules together.
+
+Facts this design relies on, with their source in the Crew 0.13.1 docs or the plan:
+
+- `ctx.agent(prompt, ..., agent=, cwd=, session=, backend=)` runs one agent on the named harness and returns
+  free text, or `None` if the agent died. It raises only `BudgetExceeded`. `ctx.approve(prompt)` is a human
+  gate that returns the human's decision as a bool (`workflows/__init__.py`).
+- `session_create` takes `agent`, `backend` and `model`. Omitting `agent` inherits the caller's agent, so a
+  conductor must always name it. `backend` is offered only while the `session_harness` feature preview is on.
+  A conductor's `message` argument is refused, so it creates, then calls `session_send` (`session-control.md`).
+- Hooks: a `PreToolUse` exit 2 denies, and stderr goes to the model. A `Stop` hook that prints
+  `{"decision": "block", "reason": "..."}` on stdout with exit 0 makes the agent take another turn
+  (`steering-and-hooks.md`).
+- Crew ignores a repo's `.kiro/hooks`, so the guard ships with the app (`docs/plan.md` section 4).
+- The Claude Code and Codex backends and the worker-harness option are **Experimental**.
+
+## Architecture
+
+```
+owner / Claude Code (outside Crosscheck)       Crew gateway (crew container)
+  creates task branch ------------------+       +--------------------------------------------+
+  commits, landing gate, merge <---------|-+     | workflows/crosscheck_loop.py  (or conductor)|
+                                         | |     |   next-task -> build(kiro) -> gate -> review|
+                                         | |     |   (codex|claude, read only) -> fix once ->  |
+                                         | |     |   gate -> review -> ctx.approve -> tick     |
+                                         | |     +----------+---------------------+-----------+
+                                         | |                |                     |
+                          .kiro/specs/<name>/        python3 -m crosscheck.cli   agents on 3 harnesses
+                          tasks.md, requirements.md    (non-model steps)         guard hook on every tool call
+                                         | |                |
+                                         | +----------------+--> .crosscheck/ledger.jsonl
+                                         |                       ^
+                                         +-- Crosscheck page <---+ backend.py (read only)
+```
+
+The diagram's left column is the human side. Crosscheck stops at "approved and ticked". It never commits.
+
+## Components and interfaces
+
+| Component | File | Responsibility |
+| --- | --- | --- |
+| Manifest | `app.json` | Name `crosscheck`, three agents, one page, one backend, minimal permissions |
+| Builder agent | `agents/crosscheck-builder.json` | Kiro build and fix. Tools: `fs_read`, `fs_write`, `execute_bash`, `grep`, `glob`. Guard on `preToolUse` |
+| Reviewer agent | `agents/crosscheck-reviewer.json` | Read-only review. Tools: `fs_read`, `grep`, `glob`. Guard on `preToolUse`, verdict hook on `stop` |
+| Conductor agent | `agents/crosscheck-conductor.json` | Fallback dispatcher. Mounts `@kirocrew-dashboard` and the shell tool for the command line |
+| Guard | `crosscheck/guard.py` | `decide(event, root, home, current_branch) -> (allow, reason)` plus a hook entry point |
+| Guard installer | `crosscheck/install_guard.py` | Idempotent Hooks-page entry in `~/.kiro/crew/hooks.json` |
+| Tasks file | `crosscheck/tasks_file.py` | Parse `tasks.md` and `requirements.md`, pick the open task, tick boxes |
+| Gate step | `crosscheck/gate_step.py` | Run the check command, list the repo's files, build the diff, fingerprint the tree |
+| Repo finder | `crosscheck/repo.py` | `find_repo(path, root)`: nearest ancestor with a `.git`, else `root`; read a repo's current branch from its `.git/HEAD` |
+| Review | `crosscheck/review.py` | Build the review prompt, parse the verdict |
+| Stop hook | `crosscheck/stop_hook.py` | Block a stop that has no verdict line, at most twice per session |
+| Ledger | `crosscheck/ledger.py` | Append, fold, redact, set credits |
+| Command line | `crosscheck/cli.py` | One JSON-in, JSON-out subcommand per non-model step |
+| Backend | `crosscheck/backend.py` | `GET /health`, `GET /api/ledger`, `GET /api/ledger/<task>`; read only |
+| Workflow | `workflows/crosscheck_loop.py` | The per-task loop |
+| Page | `ui/index.mjs` | Hand-written ES module, no build step |
+| Sample | `examples/sample/` | A small repo with a three-task spec and offline tests |
+
+### Command line
+
+`python3 -m crosscheck.cli <command>` reads one JSON object on stdin and prints one JSON object on stdout.
+Exit 0 means the command ran (its result may say `ok: false`). Exit 1 means a usage or internal error with
+`{"error": "<code>"}`.
+
+| Command | Input | Output |
+| --- | --- | --- |
+| `next-task` | `repo`, `spec`, `protected_branches` | `task` (id, title, text, requirement ids, requirement text, sub-task ids) or `outcome`. `repo` may be any path inside the repo; `repo.find_repo` resolves it |
+| `gate` | `repo`, `check_command`, `timeout` | `status` (`passed`, `failed`, `error`), `exit_code`, `output_tail`, `diff` |
+| `fingerprint` | `repo` | `digest` |
+| `review-prompt` | `task`, `diff` | `prompt` |
+| `parse-verdict` | `text` | `verdict` (`PASS`, `NEEDS_CHANGES`, `none`), `findings` |
+| `mark-done` | `repo`, `spec`, `task_id` | `ticked` (list of ids) |
+| `ledger-append` | one ledger event | `ok` |
+| `ledger-credits` | `run_id`, `task_id`, `step`, `round`, `credits` | `ok` |
+
+## The per-task loop as a saved Crew workflow
+
+The loop is a workflow so each step picks its harness and a person can watch and restart it.
+Sketch, using only methods on the frozen `WorkflowContext` (the entry-point name and signature are not in
+the docs read for this spec, and spike S2 records them):
+
+```python
+async def run(ctx):
+    a = ctx.args                          # repo, spec, reviewer ("codex"|"claude"), check_command
+    t = await cmd(ctx, "next-task", repo=a["repo"], spec=a["spec"])
+    if "outcome" in t:
+        return t                          # no_open_task, wrong_branch, or a named error
+    task, run_id = t["task"], new_run_id(ctx.now)
+    await ledger(ctx, "run_started", run_id, task)
+
+    ctx.phase("build")
+    out = await ctx.agent(build_prompt(task), agent="crosscheck-builder", backend="kiro",
+                          cwd=a["repo"], label="build", phase="build")
+    # out is None -> record step failed, end with outcome "failed"
+
+    for rnd in (1, 2):
+        ctx.phase(f"gate {rnd}")
+        g = await cmd(ctx, "gate", repo=a["repo"], check_command=a["check_command"])
+        if g["status"] == "passed":
+            before = (await cmd(ctx, "fingerprint", repo=a["repo"]))["digest"]
+            p = await cmd(ctx, "review-prompt", task=task, diff=g["diff"])
+            text = await ctx.agent(p["prompt"], agent="crosscheck-reviewer", backend=a["reviewer"],
+                                   cwd=a["repo"], label=f"review {rnd}", phase=f"review {rnd}")
+            after = (await cmd(ctx, "fingerprint", repo=a["repo"]))["digest"]
+            # after != before -> step failed "tree_changed", outcome "failed"
+            v = await cmd(ctx, "parse-verdict", text=text)
+            # v["verdict"] == "none" -> one follow-up, then outcome "needs_human"
+            if v["verdict"] == "PASS":
+                break
+        if rnd == 2:
+            return outcome("needs_human")
+        fix = await ctx.agent(fix_prompt(task, g, v), agent="crosscheck-builder", backend="kiro",
+                              cwd=a["repo"], label="fix", phase="fix")
+
+    ok = await ctx.approve(approval_prompt(task, g, v))
+    if ok:
+        await cmd(ctx, "mark-done", repo=a["repo"], spec=a["spec"], task_id=task["id"])
+    return outcome("approved" if ok else "rejected")
+```
+
+Decisions behind the sketch:
+
+- **Backend per step.** `backend="kiro"` for build and fix. The reviewer uses `a["reviewer"]`. Each review is
+  an isolated subagent (no `session=`), so the reviewer never sees the builder's chat. The fix prompt is
+  self-contained, so build and fix need no shared session.
+- **Working directory.** `cwd=a["repo"]` so the builder loads the repo's steering and `AGENTS.md`.
+- **Agent names.** `agent=` must be a name recorded in `docs/spikes.md`: a built-in or installed name from
+  spike S1's `kirocrew agent list` record, or an app agent name that the install task records. The names
+  `crosscheck-builder`, `crosscheck-reviewer` and `crosscheck-conductor` in this sketch are the manifest
+  names, and the loop uses whatever name the install task shows Crew registered for them.
+- **Repo.** `a["repo"]` is a git repo of its own. For the recorded end-to-end run it is a copy of
+  `examples/sample` at `/work/crosscheck/.crosscheck/e2e/sample` that Claude Code made into a git repo with
+  one baseline commit and a task branch, because workers never commit and a subfolder of the Crosscheck repo
+  is not a repo of its own (its `git diff HEAD` would include the parent's changes and its branch would be the
+  parent's). The loop passes `a["repo"]` through `find_repo`, so a path inside a repo also works.
+- **One fix round.** A failed gate or a `NEEDS_CHANGES` verdict in round 1 leads to one fix step, then round 2.
+  Round 2 failing ends the run `needs_human` with no approval request. This is the reading of plan section 1
+  step 4 used here. A failed gate in round 1 skips the review and goes straight to the fix.
+- **Approval.** `ctx.approve` runs only for a passed gate and a `PASS` verdict. A `False` result changes
+  nothing. Tick happens after approval, never before.
+- **Non-model steps.** `cmd(ctx, name, **kw)` runs `python3 -m crosscheck.cli <name>`. If the workflow
+  script may run a subprocess itself (S2 records this), `cmd` does that and costs no credits. If it may not,
+  `cmd` is a `ctx.agent` step on `kiro` whose agent has only the shell tool, with a one-line prompt that runs
+  the command and returns stdout. That costs credits, and the ledger marks such steps `overhead`.
+- **Failure.** `BudgetExceeded` and a `None` agent result are caught at each step, written to the ledger and
+  turned into outcome `failed`.
+- **Saving.** How a script reaches the Workflows library is not in the docs read for this spec. Spike S2
+  records the steps used, and the install task repeats them in the README.
+
+### Conductor fallback
+
+If S2 fails, `agents/crosscheck-conductor.json` runs the same sequence in a Conductor-mode chat:
+
+1. `session_create(agent="crosscheck-builder", backend="kiro", title=...)` (using the registered names the
+   install task records), then `session_send` with the build
+   prompt. It never passes `message` to `session_create`.
+2. Read the result with `session_read_message`, using `since` to avoid re-reading.
+3. Run each `python3 -m crosscheck.cli` command through its shell tool.
+4. `session_create(agent="crosscheck-reviewer", backend="<codex|claude>")`, `session_send` the review prompt.
+5. Ask the person for approval in the chat and wait for the reply. Tick only after a clear yes.
+
+Both routes read the same prompts from `crosscheck/review.py` and write the same ledger lines.
+
+## The guard as a Crew hook
+
+Why a hook: Crew does not run a repo's `.kiro/hooks`. Why two attachment points: per the Crew docs, a spec
+`preToolUse` hook is run by kiro-cli itself and by Crew on KAS, but not on Claude Code or Codex, while a
+Hooks-page `PreToolUse` hook does run on a Claude Code permission request. So the guard is attached both
+ways, and spike S3 records what actually fires.
+
+1. **Agent specs.** Each Crosscheck agent has `"hooks": {"preToolUse": [{"matcher": "*", "command":
+   "python3 /work/crosscheck/crosscheck/guard.py"}]}`. This travels with the app.
+2. **Hooks page.** `python3 -m crosscheck.install_guard` adds an entry named `crosscheck-guard`
+   (event `PreToolUse`, matcher `*`, timeout 10) to the `hooks` list in `~/.kiro/crew/hooks.json`,
+   replacing an entry of the same name, and refuses to touch a file that is not valid JSON. This covers
+   every Crew session in the container.
+
+Hook input is the event JSON on stdin (`tool_name`, `tool_input`, `session_key`, and `cwd` when present). Hooks
+run with an allowlisted environment, so the guard takes its settings from argv (`--root`, `--home`),
+defaulting to `/work/crosscheck` and the process home. The current branch comes from `<repo>/.git/HEAD`,
+where `repo = find_repo(event cwd, root)` (the event's `cwd` when it has one, else `--root`), so a nested
+repo such as the end-to-end sample uses its own branch. The key names inside `tool_input` differ by tool and
+harness and are not fully documented, so the guard reads them tolerantly (`command`, `cmd`, `path`,
+`file_path`, `filePath`, `paths`, `file`). `--trace-keys FILE` appends the tool name and the
+key names (never values) of each call, so spike S3 can record the real shapes.
+
+### Rules
+
+| Rule | Applies to | Deny when |
+| --- | --- | --- |
+| Git write | Shell tools (`shell`, `execute_bash`, `Bash`, `run_command`, `control_bash_process`) | A git invocation, found by splitting on `&&`, `\|\|`, `;`, `\|`, newlines and `-c` wrappers (`bash -c`, `sh -c`), whose subcommand is `commit`, `push`, `reset`, `rebase`, `merge`, `cherry-pick`, `revert`, `am`, `tag`, `update-ref`, `commit-tree`, `filter-branch`, `replace` or `notes`, or `stash` with any operand except `list` and `show`, or `branch` with `-d`, `-D`, `-m`, `-M`, `-c`, `-C` or `-f` (also inside a short-flag cluster), after skipping git's own options such as `-C <dir>` and `-c k=v` |
+| Branch switch | Same | Subcommand is `checkout` or `switch` and its first operand is not the current branch. If the branch cannot be read, deny. `checkout -- <path>` is denied too (conservative) |
+| Force flag | Same | A git invocation with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, or a short-flag cluster containing `f` |
+| Sign-in access | Path keys (`path`, `file_path`, `filePath`, `paths`, `file`) of read, write and search tools (`fs_read`, `Read`, `grep`, `glob`, `Grep`, `Glob` and the write tools below), and the command string (`command`, `cmd`) of shell tools | The value resolves to or contains `~/.claude/.credentials.json`, `~/.codex/auth.json` or `~/.local/share/kiro-cli`, in any of the spellings `~`, `$HOME`, `${HOME}` and the absolute home. File content keys (`content`, `file_text`, `new_str`, `old_str`, `patch` and `diff` bodies) are never scanned, because the builder must be able to write tests, steering and design text that name these paths |
+| Write outside repo | Write tools (`write`, `fs_write`, `Write`, `Edit`, `str_replace`, `fs_append`, `delete_file`, `apply_patch`) and shell redirects | A path key resolves (`realpath`, so `..` and symlinks count) outside `--root`. For shell, redirect targets (`>`, `>>`) and `tee` targets are checked |
+
+Exit codes: 0 allow, 2 deny with a one-line reason on stderr that names the rule and says what to do instead.
+Any exception, empty input or invalid JSON exits 2.
+
+Limits, stated in the writeup: the shell checks are pattern-based. A command built at run time
+(`eval`, a script the worker writes first) can evade them. The guard stops accidents and obvious attempts, and
+the container's seccomp profile and sign-in isolation are the harder boundary. The guard is Crew-side and
+spike S3 decides which harnesses it reaches.
+
+## The verdict contract
+
+- **Prompt.** `review.py` builds a prompt from the task text, the cited requirement text and the diff. It
+  states the reviewer is read only, to judge the diff against the cited criteria, to put findings first as a
+  list with file and line where it can, and to finish with the last non-empty line exactly
+  `VERDICT: PASS` or `VERDICT: NEEDS_CHANGES`, with nothing after it.
+- **Parser.** `parse_verdict(text)` takes the last non-empty line, strips whitespace, and matches
+  `^VERDICT: (PASS|NEEDS_CHANGES)$` (case sensitive). It returns the verdict and the preceding text as
+  findings. Anything else returns `none` with the whole text as findings. A verdict line in the middle of the
+  text does not count.
+- **Stop hook.** The reviewer agent has `"hooks": {"stop": [{"command": "python3
+  /work/crosscheck/crosscheck/stop_hook.py"}]}`. It reads the Stop event from stdin (`assistant_text`, with
+  `assistant_response` as the kiro-cli spelling). If the last non-empty line is a verdict line it exits 0 with
+  no output. Otherwise it prints `{"decision": "block", "reason": "End your review with the line VERDICT: PASS
+  or VERDICT: NEEDS_CHANGES."}` and exits 0. It counts blocks per `session_key` in
+  `<root>/.crosscheck/stop-count/<session_key>` and, after two blocks, exits 0 with no output so the session
+  cannot loop. Ordinary exit 0 output is ignored by Crew, so logging never continues a session.
+- **Backstop.** The Stop hook is not trusted alone. The loop parses the final text itself, sends one
+  follow-up if the verdict is missing, and ends `needs_human` if it is still missing. Whether Stop hooks fire
+  on Codex and Claude Code reviewers is recorded in the S3 evidence. Crew's docs say it fires the Stop event on
+  those backends, and this is unverified until then.
+- **Read-only reviewer.** The reviewer's `tools` list has no write or shell tool. That is enforced by the
+  harness only in part: on Claude Code a non-empty `tools` list is not applied to the built-in tools, and on
+  Codex the session is fixed read-only by Crew. So the loop also fingerprints the repo (path, size, mtime for
+  every file in the file list below) before and after each review and discards a review if it
+  changed. The list holds only files git tracks or would add, so a git-ignored file that a harness writes
+  during the review does not count: Crew writes `<work_dir>/.claude/settings.local.json` for a Claude Code
+  session (Crew docs `agent-spec-fields.md`), and `.gitignore` lists it. Spike S1 checks the Claude allow list
+  and records where that file appeared.
+
+## Data models
+
+### tasks.md and requirements.md
+
+`tasks_file.parse_tasks(text)` returns a list of `Task(id, title, state, requirement_ids, subtasks, line)`.
+
+- Top-level: `- [ ] 3. Title`. Sub-task: indented `- [ ] 3.1 Title`. States: `[ ]` open, `[-]` in progress,
+  `[x]` done.
+- Citations: a line `_Requirements: 1.1, 2_` inside the task. An id `N` means the whole requirement. An id
+  `N.M` means criterion M of requirement N.
+- `parse_requirements(text)` reads `### Requirement N: Title` blocks, the `**User story:**` line, and numbered
+  criteria `M. ...` under `#### Acceptance criteria`. `requirement_text(ids)` returns the story and the cited
+  criteria. An unknown id raises `UnknownRequirement`.
+- `mark_done(text, task_id)` returns new text with that top-level box and its sub-task boxes set to `[x]`
+  and changes nothing else. A task already done returns the text unchanged.
+
+### Ledger line
+
+One JSON object per line in `<repo>/.crosscheck/ledger.jsonl`. Common fields: `schema` (1), `ts`, `run_id`,
+`task_id`, `kind`.
+
+| `kind` | Extra fields |
+| --- | --- |
+| `run_started` | `spec`, `task_title`, `branch`, `reviewer`, `check_command` |
+| `step` | `step` (`build`, `gate`, `review`, `fix`, `overhead`), `round`, `harness` (`kiro`, `codex`, `claude`, `script`), `model` (string or null), `status` (`ok`, `failed`, `error`, `skipped`, `no_verdict`), `started_at`, `ended_at`, `credits` (number or null), `session_key` (string or null), plus for gate: `check_command`, `exit_code`, `output_tail`, and for review: `verdict`, `findings`, `requirement_ids`, `reason` |
+| `approval` | `decision` (`approved`, `rejected`), `by` (`human`) |
+| `credits` | `step`, `round`, `credits` (later reading that overrides the step's value) |
+| `run_finished` | `outcome` (`approved`, `rejected`, `needs_human`, `failed`, `no_open_task`, `wrong_branch`), `reason` |
+
+`harness` and `model` are the values requested for the step. The page labels them "requested" unless a
+documented read of Crew's session tree (not found in the docs read for this spec) supplies the observed one.
+
+`ledger.fold(lines)` returns per-task views: steps in order (credits overridden by later `credits` lines),
+gate and verdict of the last round, approval, outcome and total credits (sum of non-null). It skips lines
+that fail to parse and reports a `skipped` count.
+
+`redact(text)` truncates to 4000 characters and replaces credential-shaped substrings (an `Authorization:`
+or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex runs after `key`, `token`,
+`secret` or `password`). Redaction is a safety net, not a guarantee, and the ledger stores no transcripts.
+
+## Gate step details
+
+- Command: `shlex.split(check_command)`, `subprocess.run` with `shell=False`, `cwd=repo`, a timeout (default
+  600 seconds), `env={"PATH": <system path>, "HOME": <temp dir>, "PYTHONDONTWRITEBYTECODE": "1"}`.
+- Result: `passed` for exit 0, `failed` for non-zero or timeout, `error` if the process cannot start.
+  Output is the last 200 lines of stdout and stderr, redacted.
+- File list: `list_files(repo, runner)` reads `git ls-files -co --exclude-standard` through an injected runner
+  and returns the paths that exist. If git is unavailable (the runner raises or exits non-zero), it walks the
+  tree and skips `.git`, `local`, `.crosscheck` and `node_modules`. The fingerprint and the dash test both use
+  this list, so the git-ignored `local/` folder (Crew's App Kit docs, which contain em dashes) is out of both
+  and the workers and the landing gate's snapshot see the same files.
+- Diff: `git diff HEAD` plus each untracked file (`git ls-files --others --exclude-standard`) rendered as an
+  added file. The commands are read only. Install from a git URL already needs `git` in the crew container,
+  and the build records `git --version` there. If git is absent the step returns `error: git_unavailable`.
+- Limit: the check command runs in the crew container, whose home holds sign-ins. The scrubbed environment and
+  temporary `HOME` keep them out of the process environment, not out of reach by absolute path. The guard does
+  not cover this script. The landing gate on the Mac remains the check that counts for merging.
+
+## Dashboard page and backend
+
+- `app.json` declares `backend` (Python, port `auto`, `healthCheck` `/health`), `ui.pages` with one route
+  `/apps/crosscheck`, and `permissions` limited to what the page calls. `network` stays false. The exact
+  `permissions.api` entries are set when the page is built, after reading the API reference sections on
+  `permissions.api` and `verify_proxy_request`.
+- `backend.py` uses `http.server` from the standard library, binds the assigned port on loopback, serves only
+  GET, and calls `verify_proxy_request` on each request through a small adapter (`auth.py`-style function in
+  the same file) so tests inject a fake. The ledger path comes from `CROSSCHECK_LEDGER`, default
+  `/work/crosscheck/.crosscheck/ledger.jsonl`.
+- `ui/index.mjs` default-exports a React component that uses `useAppApi` from `@kirocrew/app-sdk`, as the
+  App Kit's getting-started page shows. It is written with `React.createElement` so there is no build step
+  and no npm dependency. It lists tasks newest first and opens one task into a steps table. Whether the host
+  accepts a hand-written module at `ui.entry` is checked when the page is installed, and the fallback is the
+  App Kit's Vite scaffold, which would add dev dependencies and needs an owner decision.
+- `.crosscheck/` and `.claude/settings.local.json` are added to `.gitignore`. `.kiro/` is never ignored.
+
+## Install
+
+This version supports only the repo mounted at `/work/crosscheck` in the crew container. The guard and stop
+hook commands in the agent specs, and the Hooks-page entry, use that absolute path. An app installed from its
+git URL at any other path gets hooks that cannot start: the Hooks-page hook then denies every tool call
+(fail closed), and the spec hook fails as kiro-cli does. This is kept deliberately and the README says so.
+
+`app.json` sits at the repo root. The owner runs, in order: `kirocrew app install <git URL>`, trust the app in
+the App Store or Settings (an untrusted third-party app cannot be enabled), `kirocrew app enable crosscheck`,
+then `python3 -m crosscheck.install_guard`. The installed copy of the app is separate from the mounted repo,
+so after changes the owner runs `kirocrew app update crosscheck`. The guard commands in the agent specs use
+the mounted repo path, which is the only layout this version supports. App agents register under the app's
+namespace, so the install task records the exact agent names Crew shows and uses them in `agent=`.
+
+## Error handling
+
+| Situation | Behaviour |
+| --- | --- |
+| Missing or malformed spec file, unknown requirement id | `next-task` returns `{"error": "<code>"}`, no worker starts |
+| Branch is protected or unreadable | Outcome `wrong_branch`, no worker starts |
+| Builder or fixer returns `None` | Step `failed`, outcome `failed` |
+| Check command fails | Gate `failed`, no reviewer that round, one fix, then round 2 |
+| Check command not startable, git missing | Gate `error` with the reason, outcome `failed` |
+| Reviewer returns `None` | Step `failed`, outcome `failed` |
+| Repo changed during review | Review discarded, step `failed` (`tree_changed`), outcome `failed` |
+| No verdict after one follow-up | Verdict `none`, outcome `needs_human`, never treated as PASS |
+| Round 2 not clean | Outcome `needs_human`, no approval requested, nothing ticked |
+| Approval declined | Outcome `rejected`, `tasks.md` unchanged |
+| `BudgetExceeded` | Step `failed` (`budget_exceeded`), outcome `failed` |
+| Ledger line unparseable | Skipped and counted, never raises |
+| Ledger write fails | The step result is returned and the run ends `failed` with reason `ledger_write` |
+| Guard error or bad input | Exit 2 (deny) |
+| Workflow route fails S2, `session_harness` preview off | Use the conductor fallback; `session_create` with `backend` would be refused with `session_harness_preview_off` |
+| S1 fails | `reviewer` is `codex` only |
+
+## Testing strategy
+
+- Python standard library `unittest` only, no new dependency. Tests run offline from `/work/crosscheck` with
+  `python3 -m unittest` (and `python3 -m unittest discover`, which `local-ci/app-test.sh` runs).
+- Tests live in `tests/` (a package with `__init__.py`), one file per module: `test_guard.py`,
+  `test_install_guard.py`, `test_tasks_file.py`, `test_gate_step.py`, `test_review.py`, `test_stop_hook.py`,
+  `test_ledger.py`, `test_cli.py`, `test_backend.py`, `test_loop.py`, `test_manifest.py`, `test_repo.py`.
+- The landing gate runs the tests in a container with the repo at `/snap` and no network. Tests therefore
+  derive paths from `__file__`, use `tempfile` for repos, homes and ledgers, and pass `root` and `home`
+  explicitly. No test reads `/work/crosscheck`, `~`, the network or a real sign-in file.
+- Guard tests cover every rule with allowed and denied cases, including `git -C x push`, `bash -c "git
+  commit"`, chained commands, `checkout` of the current and of another branch, short-flag clusters, every
+  history writer (`merge`, `cherry-pick`, `revert`, `am`, `tag`, `update-ref`, `commit-tree`, `filter-branch`,
+  `replace`, `notes`, `stash` forms, `branch` flags) with `stash list`, `stash show` and plain `branch`
+  allowed, each home spelling for each sign-in path, a write whose content names a sign-in path allowed while
+  a read of that path is denied, `..` and symlink escapes, a nested repo (branch read from the event `cwd`'s
+  own `.git/HEAD`, not the root's), malformed input and the fail-closed exit. A
+  few tests run the script as a subprocess to check exit codes and stderr.
+- Parser tests use fixture text, including this spec's own `tasks.md`. Gate and diff tests inject a runner
+  function instead of calling real git. Gate tests run `sys.executable` on a tiny script for pass, fail and
+  timeout.
+- `test_loop.py` runs the workflow script against a fake `ctx` that records `agent`, `approve`, `phase` and
+  `log` calls and returns scripted answers. It checks harness per step, one fix at most, no approval on a
+  failed round 2, no tick without approval, and the failure paths.
+- `test_manifest.py` checks that
+  `app.json` parses, every file it names exists, each agent is valid JSON with
+  the expected `tools`, `hooks` and no write or shell tool on the reviewer, and that no file in the file list
+  (git-tracked or would-be-added files, from an injected runner, with the tree-walk fallback) contains an em
+  dash or en dash.
+- Not covered by automated tests: the page's rendering, the real Crew hook and workflow runtime, and the
+  Codex and Claude Code backends. These are covered by spikes S1 to S3 and by the recorded end-to-end run,
+  and the writeup says so.
