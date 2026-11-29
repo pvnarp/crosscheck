@@ -250,7 +250,7 @@ spike S3 decides which harnesses it reaches.
 - Citations: a line `_Requirements: 1.1, 2_` inside the task. An id `N` means the whole requirement. An id
   `N.M` means criterion M of requirement N.
 - `parse_requirements(text)` reads `### Requirement N: Title` blocks, the `**User story:**` line, and numbered
-  criteria `M. ...` under `#### Acceptance criteria`. `requirement_text(ids)` returns the story and the cited
+  criteria `M. ...` under `#### Acceptance criteria`. `requirement_text(reqs, ids)` returns the story and the cited
   criteria. An unknown id raises `UnknownRequirement`.
 - `mark_done(text, task_id)` returns new text with that top-level box and its sub-task boxes set to `[x]`
   and changes nothing else. A task already done returns the text unchanged.

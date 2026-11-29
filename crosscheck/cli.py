@@ -1,0 +1,153 @@
+"""Command line: one JSON object on stdin, one JSON object on stdout.
+
+Exit 0 means the command ran; the result may carry an outcome or a named error
+(for example a missing spec file). Exit 1 means a usage or internal error and
+prints {"error": "<code>"}.
+"""
+import json
+import os
+import sys
+
+from crosscheck import repo as repo_mod
+from crosscheck import tasks_file
+
+
+class CliError(Exception):
+    """Usage or internal error: exit 1 with {"error": code, ...}."""
+
+    def __init__(self, code, **extra):
+        super().__init__(code)
+        self.payload = dict([("error", code)] + list(extra.items()))
+
+
+class RepoNotFound(Exception):
+    """No directory at or above the given path holds a .git."""
+
+
+def _field(data, name, kind, default=None, required=True):
+    if name not in data:
+        if required:
+            raise CliError("missing_field", field=name)
+        return default
+    value = data[name]
+    if kind == "str":
+        ok = isinstance(value, str) and value != ""
+    else:
+        ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+    if not ok:
+        raise CliError("bad_input", field=name)
+    return value
+
+
+def _fields(data):
+    """Read repo and spec. repo is optional and defaults to the current directory."""
+    path = _field(data, "repo", "str", required=False)
+    spec = _field(data, "spec", "str")
+    return path, spec
+
+
+def _locate(path, spec):
+    """Return (found repo dir, absolute spec dir). Raises RepoNotFound."""
+    found = repo_mod.find_repo(path if path is not None else os.getcwd(), None)
+    if found is None:
+        raise RepoNotFound()
+    spec_dir = spec if os.path.isabs(spec) else os.path.join(found, spec)
+    return found, spec_dir
+
+
+_REPO_NOT_FOUND = {"error": "repo_not_found", "message": "no .git at or above the repo path"}
+
+
+def next_task(data):
+    path, spec = _fields(data)
+    protected = _field(data, "protected_branches", "list", ["main"], required=False)
+    try:
+        found, spec_dir = _locate(path, spec)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    branch = repo_mod.read_branch(found)
+    if branch is None or branch in protected:
+        return {"outcome": "wrong_branch", "branch": branch, "repo": found}
+    try:
+        tasks_text, reqs_text = tasks_file.read_spec(spec_dir)
+        task = tasks_file.next_open_task(tasks_file.parse_tasks(tasks_text))
+        if task is None:
+            return {"outcome": "no_open_task", "branch": branch, "repo": found}
+        reqs = tasks_file.parse_requirements(reqs_text)
+        req_text = tasks_file.requirement_text(reqs, task.requirement_ids)
+    except tasks_file.MissingSpecFile as exc:
+        return {"error": "missing_spec_file", "message": str(exc)}
+    except tasks_file.UnknownRequirement as exc:
+        return {"error": "unknown_requirement", "message": str(exc)}
+    return {
+        "branch": branch,
+        "repo": found,
+        "task": {
+            "id": task.id,
+            "title": task.title,
+            "text": tasks_file.task_block(tasks_text, task),
+            "requirement_ids": list(task.requirement_ids),
+            "requirement_text": req_text,
+            "subtask_ids": [s.id for s in task.subtasks],
+        },
+    }
+
+
+def mark_done(data):
+    path, spec = _fields(data)
+    task_id = _field(data, "task_id", "str")
+    try:
+        _, spec_dir = _locate(path, spec)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    path = os.path.join(spec_dir, "tasks.md")
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return {"error": "missing_spec_file", "message": "cannot read tasks.md"}
+    try:
+        ticked = tasks_file.ticked_ids(text, task_id)
+        new_text = tasks_file.mark_done(text, task_id)
+    except tasks_file.UnknownTask as exc:
+        return {"error": "unknown_task", "message": str(exc)}
+    if new_text != text:
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(new_text)
+        except OSError:
+            raise CliError("write_failed")
+    return {"ticked": ticked}
+
+
+COMMANDS = {"next-task": next_task, "mark-done": mark_done}
+
+
+def main(argv=None, stdin=None, stdout=None):
+    argv = sys.argv[1:] if argv is None else argv
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    try:
+        if len(argv) != 1:
+            raise CliError("usage")
+        handler = COMMANDS.get(argv[0])
+        if handler is None:
+            raise CliError("unknown_command")
+        try:
+            data = json.loads(stdin.read())
+        except ValueError:
+            raise CliError("bad_json")
+        if not isinstance(data, dict):
+            raise CliError("bad_input")
+        result, code = handler(data), 0
+    except CliError as exc:
+        result, code = exc.payload, 1
+    except Exception:
+        result, code = {"error": "internal"}, 1
+    stdout.write(json.dumps(result) + "\n")
+    stdout.flush()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

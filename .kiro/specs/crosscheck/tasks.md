@@ -121,14 +121,14 @@ and say why one looks wrong.
     to `session_create`). Run `kirocrew agent validate agents` if available and record the output.
     _Requirements: 2.1, 2.3, 4.3, 5.1, 8.6, 11.2_
 
-- [ ] 4. tasks.md and requirements.md parser
-  - [ ] 4.1 Write `tests/test_tasks_file.py` first, with fixture text: open task pick, skipping `[x]` and
+- [x] 4. tasks.md and requirements.md parser
+  - [x] 4.1 Write `tests/test_tasks_file.py` first, with fixture text: open task pick, skipping `[x]` and
     `[-]`, sub-task ids, `_Requirements:_` parsing for `N` and `N.M`, requirement text lookup, unknown id
     raises, missing file, all-done returns no task, `mark_done` ticks the task and its sub-tasks only and
     leaves other bytes unchanged, an already done task unchanged. Include one test that parses this spec's own
     `tasks.md` and `requirements.md` and checks that every cited id exists.
     _Requirements: 1.1, 1.2, 1.3, 1.4, 7.3_
-  - [ ] 4.2 Write `crosscheck/tasks_file.py`, `crosscheck/cli.py` with the `next-task` and `mark-done`
+  - [x] 4.2 Write `crosscheck/tasks_file.py`, `crosscheck/cli.py` with the `next-task` and `mark-done`
     commands, and `tests/test_cli.py` cases for both. `next-task` resolves `repo` with
     `repo.find_repo`, reads `<found repo>/.git/HEAD`, and returns `outcome: wrong_branch` for a protected or
     unreadable branch. Add tests for a nested repo: a temp outer repo on `main` with an inner repo on a task
