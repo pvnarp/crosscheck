@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EM = "\u2014"
@@ -24,11 +25,12 @@ WRITE_OR_SHELL = {
 
 
 def _git_runner(root):
+    # -z keeps names git would otherwise quote, such as a name with a tab.
     out = subprocess.run(
-        ["git", "ls-files", "-co", "--exclude-standard"],
-        cwd=root, capture_output=True, text=True, check=True,
+        ["git", "ls-files", "-co", "--exclude-standard", "-z"],
+        cwd=root, capture_output=True, check=True,
     ).stdout
-    return [line for line in out.split("\n") if line]
+    return [name for name in out.decode("utf-8", "surrogateescape").split("\0") if name]
 
 
 def _walk(root):
@@ -54,16 +56,54 @@ def list_files(root, runner=_git_runner):
 
 
 def dash_hits(root, names):
+    """Names whose text holds a dash. A file that exists but cannot be read is
+    reported too, so a read error never counts as a clean scan."""
     hits = []
     for name in names:
+        path = os.path.join(root, name)
         try:
-            with open(os.path.join(root, name), "rb") as fh:
+            with open(path, "rb") as fh:
                 text = fh.read().decode("utf-8", "ignore")
         except OSError:
+            if os.path.exists(path):
+                hits.append(name)
             continue
         if EM in text or EN in text:
             hits.append(name)
     return hits
+
+
+REVIEWER_TOOLS = ["fs_read", "glob", "grep"]
+
+
+def reviewer_tool_problems(tools):
+    """Task 3.3: the reviewer's tools are exactly fs_read, grep and glob."""
+    if not isinstance(tools, list):
+        return ["tools is not a list"]
+    problems = ["%s is not allowed" % t for t in tools if t not in REVIEWER_TOOLS]
+    problems += ["%s is missing" % t for t in REVIEWER_TOOLS if t not in tools]
+    return problems
+
+
+def named_paths(app):
+    """Every file path app.json names. Page and icon paths are relative to ui/."""
+    paths = []
+    for key in ("agents", "skills", "sops"):
+        paths.extend(p for p in app.get(key) or [] if isinstance(p, str))
+    for key in ("iconPath", "iconPathDark"):
+        if isinstance(app.get(key), str):
+            paths.append(app[key])
+    ui = app.get("ui") or {}
+    ui_paths = [ui.get("entry")]
+    for page in ui.get("pages") or []:
+        if isinstance(page, dict):
+            ui_paths += [page.get(k) for k in ("entryPoint", "iconUrl", "iconInactiveUrl")]
+    paths.extend(os.path.join("ui", p) for p in ui_paths if isinstance(p, str))
+    return paths
+
+
+def missing_paths(root, app):
+    return [p for p in named_paths(app) if not os.path.exists(os.path.join(root, p))]
 
 
 def load_json(rel):
@@ -90,12 +130,8 @@ class ManifestTest(unittest.TestCase):
 
     def test_every_named_path_exists(self):
         app = load_json("app.json")
-        paths = []
-        for key in ("agents", "skills", "sops"):
-            paths.extend(app.get(key) or [])
         self.assertTrue(set(AGENT_FILES) <= set(app.get("agents") or []))
-        for rel in paths:
-            self.assertTrue(os.path.exists(os.path.join(ROOT, rel)), rel)
+        self.assertEqual(missing_paths(ROOT, app), [])
 
 
 class AgentTest(unittest.TestCase):
@@ -108,8 +144,7 @@ class AgentTest(unittest.TestCase):
 
     def test_reviewer_is_read_only(self):
         tools = load_json("agents/crosscheck-reviewer.json").get("tools")
-        self.assertIsInstance(tools, list)
-        self.assertTrue(tools)
+        self.assertEqual(reviewer_tool_problems(tools), [])
         for tool in tools:
             self.assertNotIn(tool, WRITE_OR_SHELL)
             self.assertFalse(tool.startswith("@kirocrew-core"), tool)
@@ -190,6 +225,70 @@ class FileListTest(unittest.TestCase):
 
         names = list_files(self.tmp, runner=broken)
         self.assertEqual(dash_hits(self.tmp, names), ["doc.md"])
+
+
+class ReviewFindingTest(unittest.TestCase):
+    """Regression tests for the task 3 review findings (IAC-699)."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def put(self, rel, text="plain\n"):
+        path = os.path.join(self.tmp, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_reviewer_tools_must_be_exactly_the_read_only_three(self):
+        self.assertEqual(reviewer_tool_problems(["fs_read", "grep", "glob"]), [])
+        self.assertEqual(reviewer_tool_problems(["glob", "fs_read", "grep"]), [])
+        for extra in ("@kirocrew-dashboard", "web_fetch", "use_aws", "@kirocrew-core/x"):
+            self.assertTrue(reviewer_tool_problems(["fs_read", "grep", "glob", extra]), extra)
+        self.assertTrue(reviewer_tool_problems(["fs_read", "grep"]))
+
+    @unittest.skipUnless(shutil.which("git"), "git is not available")
+    def test_git_list_keeps_a_name_git_would_quote(self):
+        subprocess.run(["git", "init", "-q", self.tmp], check=True, capture_output=True)
+        self.put("plain.md")
+        self.put("tab\tname.md", "a " + EM + " b")
+        names = list_files(self.tmp)
+        self.assertIn("tab\tname.md", names)
+        self.assertEqual(dash_hits(self.tmp, names), ["tab\tname.md"])
+
+    def test_unreadable_listed_file_is_reported(self):
+        self.put("ok.md")
+        self.put("locked.md", "a " + EM + " b")
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if os.path.basename(str(path)) == "locked.md":
+                raise PermissionError(13, "Permission denied", path)
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", fake_open):
+            hits = dash_hits(self.tmp, ["ok.md", "locked.md"])
+        self.assertEqual(hits, ["locked.md"])
+
+    def test_named_paths_include_page_and_icon_files(self):
+        app = {
+            "agents": ["agents/a.json"],
+            "iconPath": "assets/icon.png",
+            "ui": {"entry": "dist/index.mjs",
+                   "pages": [{"route": "/apps/x", "entryPoint": "dist/page.mjs",
+                              "iconUrl": "img/on.svg", "iconInactiveUrl": "img/off.svg"}]},
+        }
+        self.assertEqual(sorted(named_paths(app)), sorted([
+            "agents/a.json", "assets/icon.png", os.path.join("ui", "dist/index.mjs"),
+            os.path.join("ui", "dist/page.mjs"), os.path.join("ui", "img/on.svg"),
+            os.path.join("ui", "img/off.svg"),
+        ]))
+
+    def test_missing_page_entry_point_is_reported(self):
+        self.put("agents/a.json", "{}")
+        app = {"agents": ["agents/a.json"],
+               "ui": {"pages": [{"route": "/apps/x", "entryPoint": "dist/page.mjs"}]}}
+        self.assertEqual(missing_paths(self.tmp, app), [os.path.join("ui", "dist/page.mjs")])
 
 
 class DashTest(unittest.TestCase):
