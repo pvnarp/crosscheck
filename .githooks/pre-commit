@@ -1,0 +1,4 @@
+#!/bin/bash
+# Refuses a commit whose staged files look like they hold a credential.
+# Git runs it once `git config core.hooksPath .githooks` is set in the clone.
+exec bash "$(git rev-parse --show-toplevel)/local-ci/secret-scan.sh" --staged

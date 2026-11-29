@@ -1,0 +1,24 @@
+# One long-lived Crew gateway for building and running Crosscheck.
+#   docker compose up -d crew       start it (the dashboard listens on 127.0.0.1:5476 only)
+#   docker compose exec crew ...    run a command in it
+# The repo is mounted at /work/crosscheck. Sign-ins live only in the crew-home volume,
+# never in the repo: see AGENTS.md rule 6.
+name: crosscheck
+
+services:
+  crew:
+    build:
+      context: container
+    image: crosscheck-crew:0.13.1-1
+    container_name: crosscheck-crew
+    ports:
+      - "127.0.0.1:5476:5476"
+    security_opt:
+      - seccomp=./container/kirocrew-seccomp.json
+    volumes:
+      - crew-home:/home/kirocrew
+      - .:/work/crosscheck
+    restart: "no"
+
+volumes:
+  crew-home:

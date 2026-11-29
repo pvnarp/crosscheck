@@ -1,0 +1,27 @@
+#!/bin/bash
+# Refuses a commit message that carries a tool signature or an em or en dash.
+# Usage (git runs it): .githooks/commit-msg <message file>
+# local-ci/gate.sh also runs it on every commit message in HEAD's history.
+set -u
+
+msg_file="${1:?usage: commit-msg <message file>}"
+# Git strips comment lines after this hook runs, so they are ignored here.
+body=$(grep -v '^#' "$msg_file") || body=""
+
+em=$(printf '\342\200\224')
+en=$(printf '\342\200\223')
+fail=0
+
+if printf '%s\n' "$body" | grep -q -i -E '^co-authored-by:'; then
+  echo "commit-msg: remove the Co-authored-by trailer; commits are authored by the owner alone" >&2
+  fail=1
+fi
+if printf '%s\n' "$body" | grep -q -i -E 'generated (with|by)|@anthropic\.com|claude\.com/claude-code|claude-session:'; then
+  echo "commit-msg: remove the tool signature line" >&2
+  fail=1
+fi
+if printf '%s\n' "$body" | grep -q -F -e "$em" -e "$en"; then
+  echo "commit-msg: replace the em or en dash with a colon or a new sentence" >&2
+  fail=1
+fi
+exit "$fail"

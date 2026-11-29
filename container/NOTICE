@@ -1,0 +1,5 @@
+kirocrew-seccomp.json is copied unchanged from Kiro Crew v0.13.1
+(https://github.com/kirodotdev/KiroCrew, docker/seccomp/kirocrew-seccomp.json),
+Copyright Amazon.com, Inc. or its affiliates, licensed under the Apache License 2.0.
+It lets Crew's inner sandbox create user namespaces inside the container.
+SHA-256: 27171ba355b5ff0d08d8e72e6246b8a9b7f367592b7ff8fa1ed560d7e1c31d30
