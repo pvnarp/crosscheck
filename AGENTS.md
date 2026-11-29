@@ -11,11 +11,14 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    `.kiro/specs`.
 2. **`.kiro/` is always committed.** Never ignore `.kiro` or any folder under it. Crew does not run a
    repo's `.kiro/hooks`, so the guard ships as a Crew hook (see `docs/plan.md`).
-3. **Runs in the container.** Every command runs in the `crew` service (`docker compose exec crew ...`).
-   Nothing is installed on the Mac. Pin exact versions. The repo is mounted at `/work/crosscheck`.
-4. **Gate every landing on main.** Commit on a branch, then run `bash local-ci/gate.sh` on the clean
-   committed head and act on its exit code. Wire the app's tests into `local-ci/app-test.sh` in the
-   same change that adds the first app code.
+3. **Runs in containers.** The Crew gateway and its workers run in the `crew` service. Repo commands
+   such as tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no
+   sign-ins. Only git and the gate run on the Mac, and nothing is installed there. No container
+   mounts the Docker socket. Pin exact versions. The repo is mounted at `/work/crosscheck`.
+4. **Gate every landing on main.** Workers edit files on a task branch; Claude Code commits them, then
+   runs `bash local-ci/gate.sh` on the Mac on that clean committed head and acts on its exit code.
+   The gate's own tests are `bash local-ci/gate.test.sh`. Wire the app's tests into
+   `local-ci/app-test.sh` in the same change that adds the first app code.
 5. **Git.** One Linear issue, one branch, one pull request, squash merged so main shows Verified.
    Never force push or rewrite history. Stage by explicit path. Every commit is authored as Pavan
    Aripakula with `36963345+pvnarp@users.noreply.github.com`, with no Co-authored-by or tool trailers

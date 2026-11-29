@@ -8,8 +8,10 @@ for Kiro's spec. Once Kiro writes the spec, the spec is the source of truth for 
 
 Point Crosscheck at a repo with a Kiro spec. For the next open task in `tasks.md`:
 
-1. A Kiro worker builds the task, with the repo's steering and `AGENTS.md` loaded.
-2. A script runs the repo's gate. It calls no model and costs no credits.
+1. A Kiro worker builds the task on a task branch, with the repo's steering and `AGENTS.md` loaded.
+2. A script runs the repo's configured check command. It calls no model and costs no credits.
+   Inside the container this is the offline unit tests. The landing gate (`local-ci/gate.sh`) stays
+   on the Mac, after Claude Code commits the worker's changes, because it needs git history and Docker.
 3. A review worker on another lab's harness (Codex, or Claude Code) reads the task, the requirements it
    cites and the diff, read only, and ends with `VERDICT: PASS` or `VERDICT: NEEDS_CHANGES`.
 4. On `NEEDS_CHANGES`, Kiro fixes the findings, failing test first, and the gate and review run once more.

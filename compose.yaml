@@ -1,8 +1,10 @@
-# One long-lived Crew gateway for building and running Crosscheck.
-#   docker compose up -d crew       start it (the dashboard listens on 127.0.0.1:5476 only)
-#   docker compose exec crew ...    run a command in it
-# The repo is mounted at /work/crosscheck. Sign-ins live only in the crew-home volume,
-# never in the repo: see AGENTS.md rule 6.
+# Two services on one image.
+#   crew: the long-lived Crew gateway, where Kiro, Claude Code and Codex sign in.
+#     docker compose up -d crew   (the dashboard listens on 127.0.0.1:5476 only)
+#   dev: a throwaway shell for repo commands such as tests. It has no home volume, so it can
+#     never read a sign-in. docker compose run --rm dev python3 -m unittest
+# The repo is mounted at /work/crosscheck in both. Sign-ins live only in the crew-home volume,
+# never in the repo (AGENTS.md rule 6). No service mounts the Docker socket.
 name: crosscheck
 
 services:
@@ -19,6 +21,16 @@ services:
       - crew-home:/home/kirocrew
       - .:/work/crosscheck
     restart: "no"
+
+  dev:
+    image: crosscheck-crew:0.13.1-1
+    entrypoint: ["/usr/bin/env"]
+    working_dir: /work/crosscheck
+    environment:
+      HOME: /tmp/dev-home
+    volumes:
+      - .:/work/crosscheck
+    profiles: ["dev"]
 
 volumes:
   crew-home:

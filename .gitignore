@@ -1,5 +1,5 @@
 .DS_Store
-local/
+/local/
 node_modules/
 __pycache__/
 *.pyc

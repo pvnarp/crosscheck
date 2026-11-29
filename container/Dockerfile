@@ -26,12 +26,13 @@ RUN set -eu; \
     for b in node npm npx; do ln -sf "/opt/node-v${NODE_VERSION}-linux-${arch}/bin/${b}" "/usr/local/bin/${b}"; done; \
     node --version
 
-RUN npm install -g --no-fund --no-audit --prefix /usr/local \
-      @anthropic-ai/claude-code@2.1.332 \
-      @openai/codex@0.172.0 \
-      @agentclientprotocol/claude-agent-acp@0.113.0 \
-      @agentclientprotocol/codex-acp@2.12.1 \
- && claude --version && codex --version
+# The harnesses and adapters install from a committed lockfile, so a rebuild gets the same tree.
+COPY harness/package.json harness/package-lock.json /opt/harness/
+RUN cd /opt/harness \
+ && npm ci --no-fund --no-audit \
+ && for b in claude codex claude-agent-acp codex-acp; do ln -sf "/opt/harness/node_modules/.bin/${b}" "/usr/local/bin/${b}"; done \
+ && claude --version && codex --version \
+ && test -x /usr/local/bin/claude-agent-acp && test -x /usr/local/bin/codex-acp
 
 USER kirocrew
 WORKDIR /home/kirocrew
