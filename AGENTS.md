@@ -11,10 +11,11 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    `.kiro/specs`.
 2. **`.kiro/` is always committed.** Never ignore `.kiro` or any folder under it. Crew does not run a
    repo's `.kiro/hooks`, so the guard ships as a Crew hook (see `docs/plan.md`).
-3. **Runs in containers.** The Crew gateway and its workers run in the `crew` service. Repo commands
-   such as tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no
-   sign-ins. Only git and the gate run on the Mac, and nothing is installed there. No container
-   mounts the Docker socket. Pin exact versions. The repo is mounted at `/work/crosscheck`.
+3. **Runs in containers.** The Crew gateway and its workers run in the `crew` service. Workers run
+   tests there with `python3 -m unittest` from `/work/crosscheck`. From the Mac, repo commands such as
+   tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins.
+   Only git and the gate run on the Mac, and nothing is installed there. No container mounts the
+   Docker socket. Pin exact versions. The repo is mounted at `/work/crosscheck`.
 4. **Gate every landing on main.** Workers edit files on a task branch; Claude Code commits them, then
    runs `bash local-ci/gate.sh` on the Mac on that clean committed head and acts on its exit code.
    The gate's own tests are `bash local-ci/gate.test.sh`. Wire the app's tests into

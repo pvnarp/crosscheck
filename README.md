@@ -33,3 +33,7 @@ Open the dashboard with a short-lived link:
   scan. `.githooks/`: commit-msg and pre-commit hooks.
 - `compose.yaml`: the `crew` gateway, and a `dev` service for repo commands, which has no sign-ins.
 - `docs/`: the plan and the owner's decisions.
+
+## License
+
+Apache-2.0: see `LICENSE`. `container/kirocrew-seccomp.json` is copied from Kiro Crew; see `container/NOTICE`.

@@ -22,3 +22,14 @@ me before going further."
   directly, answered with real reasons."
 - **Hard stops:** "any spend beyond Kiro credits, new API keys, host installs, force-push or history
   rewrite, missing Verified, secrets."
+
+## 2026-11-28: License and the submission rule (IAC-695)
+
+The owner said: "License: Apache-2.0 for crosscheck. The Kiroween rules require the main submission
+repo to be "public and open source by including an open source license file" detectable in the
+About section; check coldspot meets that too before submission."
+
+- Crosscheck ships the Apache-2.0 text as `LICENSE`. The text matches Crew's own license and the
+  seccomp profile vendored from Crew (see `container/NOTICE`).
+- Coldspot already has a `LICENSE` that GitHub detects as GPL-3.0. Its repo is still private and
+  must be made public before submission.
