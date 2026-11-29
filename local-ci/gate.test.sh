@@ -35,6 +35,7 @@ EOF
 chmod +x "$work/bin/docker"
 export STUB_DOCKER_LOG="$work/docker.log"
 export GATE_DOCKER="$work/bin/docker"
+export GATE_INNER=1
 
 # A fake GitHub token, built at run time so this file never holds one.
 fake_ghp="ghp_$(printf 'A%.0s' $(seq 36))"

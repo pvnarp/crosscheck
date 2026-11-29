@@ -117,6 +117,9 @@ check_app() {
 
 check_gatetests() {
   # The branch's own gate, scan and hook, tested on throwaway repos with a stub Docker.
+  # gate.test.sh sets GATE_INNER=1 for the gates it runs, so they do not recurse.
+  if [ "${GATE_INNER:-0}" = 1 ]; then echo "skipped inside gate.test.sh"; return 0; fi
+  [ -f "$snap/local-ci/gate.test.sh" ] || { echo "local-ci/gate.test.sh is missing"; return 1; }
   bash "$snap/local-ci/gate.test.sh" > "$tmp/gatetests" 2>&1
   local rc=$?
   tail -1 "$tmp/gatetests"
