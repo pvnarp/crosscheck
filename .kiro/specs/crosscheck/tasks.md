@@ -93,8 +93,8 @@ and say why one looks wrong.
     limits, and the credit delta. No token, key, sign-in data or account name. No em dash or en dash.
     _Requirements: 12.1, 12.3_
 
-- [ ] 3. App manifest and agents
-  - [ ] 3.1 Write `tests/test_manifest.py` first: `app.json` parses and has `name`, `version`, `displayName`,
+- [x] 3. App manifest and agents
+  - [x] 3.1 Write `tests/test_manifest.py` first: `app.json` parses and has `name`, `version`, `displayName`,
     `description`; every path it names exists; the three agents parse as JSON; the reviewer's `tools` has no
     write or shell tool and no `@kirocrew-core`; every agent has the guard as a `preToolUse` hook; the
     reviewer has the stop hook; the builder has no `stop` hook. Dash test: no file in the file list contains
@@ -108,11 +108,11 @@ and say why one looks wrong.
     `local/x.md` holds a dash and is not reported. Write dash characters in test files as escapes
     (`"\u2014"`, `"\u2013"`), never literally.
     _Requirements: 4.3, 5.2, 8.6, 13.1, 14.4_
-  - [ ] 3.2 Write `app.json` at the repo root (name `crosscheck`, version `0.1.0`, the three agents,
+  - [x] 3.2 Write `app.json` at the repo root (name `crosscheck`, version `0.1.0`, the three agents,
     `ui.pages` route `/apps/crosscheck`, `permissions` limited to the page's needs, `network` false). Leave
     `backend` and `ui.entry` out until task 9 adds them, and keep the test green at each step.
     _Requirements: 13.1, 13.2_
-  - [ ] 3.3 Write `agents/crosscheck-builder.json` (model `auto`, tools `fs_read`, `fs_write`, `execute_bash`,
+  - [x] 3.3 Write `agents/crosscheck-builder.json` (model `auto`, tools `fs_read`, `fs_write`, `execute_bash`,
     `grep`, `glob`; the prompt says to write tests before code, never commit, push or switch branches, and to
     stay inside the repo), `agents/crosscheck-reviewer.json` (tools `fs_read`, `grep`, `glob` only; the prompt
     says read only, judge the diff against the cited criteria, findings first, end with the verdict line) and
