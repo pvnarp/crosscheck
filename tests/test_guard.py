@@ -684,6 +684,70 @@ class ReviewRound2Test(Base):
         self.assertEqual(rc, 2)
         self.assertTrue(err.getvalue().strip())
 
+    # R5.1 and R5.2 A cd can fail or be skipped, and the shell goes on in the old directory.
+    def test_failed_or_skipped_cd_keeps_old_directory_possible(self):
+        os.makedirs(os.path.join(self.root, "tests"))
+        t, r = self.tmp, self.root
+        for c, cwd in [("test -d missing && cd tests; python3 -m unittest > ../results.txt", r),
+                       ("cd %s/missing; python3 -m unittest > results.txt" % r, t),
+                       ("cd %s; echo x > a.txt" % r, t),
+                       ("false || cd %s && echo x > a.txt" % r, t),
+                       ("cd %s; cd tests && echo x > a.txt" % t, r),
+                       ("cd tests; echo x > ../out.txt", r)]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c, cwd=cwd))
+        for c in ["cd tests; python3 -m unittest > out.txt", "cd tests && echo x > ../out.txt"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c, cwd=r))
+
+    # R5.3 An && chain continues across a newline.
+    def test_and_chain_continues_across_newline(self):
+        t, r = self.tmp, self.root
+        self.allow(self.ev("test -d %s && cd %s &&\npython3 -m unittest > results.txt" % (r, r), cwd=t))
+        self.allow(self.ev("cd %s &&\n  echo x > a.txt" % r, cwd=t))
+        self.deny(self.ev("git status &&\ngit push"))
+
+    # R5.4 A comment is not a command.
+    def test_comment_is_not_a_command(self):
+        for c in ["python3 -m unittest # git commit is handled separately", "# git push\nls",
+                  "ls  #git reset --hard"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+        for c in ["echo a#b; git push", "echo '# x'; git push", "ls # c\ngit push", "echo ${#x}; git push"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+
+    # R5.5 A value option consumes the next word.
+    def test_value_option_consumes_force_word(self):
+        for c in ["git grep -e --force", "git grep -e -f", "git log --grep --force", "git log --grep=--force"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+        self.deny(self.ev("git push --force"))
+        self.deny(self.ev("git log --force"))
+
+    # R5.6 An unbalanced quote is a parse error and denies.
+    def test_unbalanced_quote_denies(self):
+        for cmd in ["git status '", 'echo "a', "ls 'x"]:
+            with self.subTest(cmd=cmd):
+                self.deny({"tool_name": "Bash", "tool_input": {"cmd": cmd}})
+
+    # R5.7 A tool name that normalizes to nothing denies.
+    def test_empty_normalized_tool_name_denies(self):
+        for name in ["Bash/", "/", "mcp__", "a/"]:
+            with self.subTest(name=name):
+                self.deny({"tool_name": name, "tool_input": {"cmd": ""}})
+
+    # Heredoc bodies are file content, not commands, unless a shell reads them.
+    def test_heredoc_body(self):
+        for c in ["cat <<EOF > a.md\ngit push\nit's fine\nEOF", "cat <<'EOF' > a.md\n$(git push)\nEOF",
+                  "cat <<-EOF > a.md\n\tgit push\n\tEOF\nls"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+        for c in ["bash <<EOF\ngit push\nEOF", "cat <<EOF > a.md\nx\nEOF\ngit push",
+                  "cat <<EOF > %s\nx\nEOF" % self.out()]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+
     # Nesting past the depth limit must deny, not allow.
     def test_deep_nesting_denied(self):
         import shlex

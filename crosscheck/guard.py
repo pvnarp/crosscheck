@@ -29,8 +29,6 @@ SIGNIN_RELS = (".claude/.credentials.json", ".codex/auth.json", ".local/share/ki
 HISTORY_WRITERS = {"commit", "push", "reset", "rebase", "merge", "cherry-pick", "revert", "am", "tag",
                    "update-ref", "commit-tree", "filter-branch", "replace", "notes"}
 GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
-FORCE_SUBS = {"push", "branch", "checkout", "switch", "clean", "reset", "tag", "worktree", "rm", "mv", "add",
-              "fetch", "submodule"}
 VALUE_OPTS = {"--grep", "--author", "--committer", "-S", "-G", "-e", "--since", "--until", "--format",
               "--pretty"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -43,6 +41,7 @@ ALT_REPO_OPTS = ("--git-dir", "--work-tree")
 ALT_REPO_ENV = ("GIT_DIR=", "GIT_WORK_TREE=")
 WORKDIR_KEYS = ("workdir", "cwd", "working_directory", "working_dir")
 PATCH_KEYS = ("patch", "input", "diff")
+HEREDOC_RE = re.compile(r"<<(-?)[ \t]*('[^']*'|\"[^\"]*\"|[^\s;|&<>()]+)")
 PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
 MAX_DEPTH = 5
 
@@ -61,37 +60,32 @@ class _Ctx:
 
 
 class _State:
-    """Working directory while walking one shell command. base None means unknown."""
+    """Possible working directories while walking one shell command. None means unknown.
+
+    A cd can fail or be skipped and the shell goes on, so the old directory stays possible: in
+    alts for later commands, and in chain until the current && chain ends (commands joined to the
+    cd by && run only if it succeeded).
+    """
 
     def __init__(self, base):
         self.base = base
+        self.alts = set()
+        self.chain = set()
         self.changed = False
-        # True after a cd that may not have run, when both possible directories are inside the repo.
-        self.ambiguous = False
-        # Directories the shell may be in if the current && chain is cut short by a failed cd.
-        self.pending = set()
+
+    def possible(self):
+        return {self.base} | self.alts
 
     def copy(self):
         other = _State(self.base)
-        other.changed = self.changed
-        other.ambiguous = self.ambiguous
-        other.pending = set(self.pending)
+        other.alts, other.chain, other.changed = set(self.alts), set(self.chain), self.changed
         return other
 
 
-def _end_chain(st, ctx):
-    """An && chain ended: a cd inside it may not have run, so any pending directory is possible."""
-    if not st.pending:
-        return
-    options = st.pending | {st.base}
-    st.pending = set()
-    if None in options:
-        st.base = None
-    elif len(options) > 1:
-        if all(_inside_root(o, ctx) for o in options):
-            st.ambiguous = True
-        else:
-            st.base = None
+def _end_chain(st):
+    st.alts |= st.chain
+    st.chain = set()
+    st.alts.discard(st.base)
 
 
 def _deny(rule, advice):
@@ -146,32 +140,31 @@ def _signin_token(tok, st, ctx):
                     return True
                 continue
             if os.path.isabs(e):
-                p = e
-            elif st.base is not None:
-                p = os.path.join(st.base, e)
-            elif _signin_tail(e):
-                return True
-            else:
+                if _signin_path(e, ctx):
+                    return True
                 continue
-            if _signin_path(p, ctx):
-                return True
+            for b in st.possible():
+                if b is None:
+                    if _signin_tail(e):
+                        return True
+                elif _signin_path(os.path.join(b, e), ctx):
+                    return True
     return False
 
 
 def _signin_tail(rel):
-    """With the directory unknown, True if a relative path could name a sign-in file: it starts
-    with the tail of a sign-in path, such as auth.json, .codex/auth.json or kiro-cli/data.sqlite3."""
+    """With the directory unknown, True if a relative path could name a sign-in file: some run of
+    its parts is the tail of a sign-in path, such as auth.json, .codex/auth.json or kiro-cli."""
     comps = [x for x in os.path.normpath(rel.lstrip("/")).split("/") if x not in ("", ".", "..")]
     tails = set()
     for r in SIGNIN_RELS:
         parts = r.split("/")
         tails.update("/".join(parts[k:]) for k in range(len(parts)))
-    for length in range(1, len(comps) + 1):
-        head = "/".join(comps[:length])
-        if not head.strip("*?/"):
-            continue
-        if any(fnmatch.fnmatchcase(t, head) for t in tails):
-            return True
+    for start in range(len(comps)):
+        for end in range(start + 1, len(comps) + 1):
+            head = "/".join(comps[start:end])
+            if head.strip("*?/") and any(fnmatch.fnmatchcase(t, head) for t in tails):
+                return True
     return False
 
 
@@ -281,6 +274,7 @@ def _split_items(cmd):
     inside double quotes is reported as a "sub" item, since the shell still runs it.
     """
     items, cur, quote, i, n = [], [], None, 0, len(cmd)
+    heredocs, line_start = [], 0
 
     def flush():
         if "".join(cur).strip():
@@ -330,6 +324,42 @@ def _split_items(cmd):
             cur.append(c)
             i += 1
             continue
+        if c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            while i < n and cmd[i] != "\n":
+                i += 1
+            continue
+        if cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+            m = HEREDOC_RE.match(cmd, i)
+            if m:
+                line = cmd[line_start:i]
+                is_code = bool(set(os.path.basename(w) for w in re.split(r"[\s|;&()]+", line)) & (SHELLS | {"eval"}))
+                heredocs.append((m.group(2).replace("'", "").replace('"', "").replace("\\", ""), bool(m.group(1)), is_code))
+                cur.append(m.group(0))
+                i = m.end()
+                continue
+        if c == "\n":
+            pos = i + 1
+            for delim, strip_tabs, is_code in heredocs:
+                body = []
+                while pos < n:
+                    nl = cmd.find("\n", pos)
+                    nl = n if nl < 0 else nl
+                    text = cmd[pos:nl]
+                    pos = nl + 1
+                    if (text.lstrip("\t") if strip_tabs else text) == delim:
+                        break
+                    body.append(text)
+                if is_code:
+                    items.append(("sub", "\n".join(body)))
+            heredocs = []
+            line_start = pos
+            continuing = items and items[-1][0] == "op" and items[-1][1] in ("&&", "||", "|") \
+                and not "".join(cur).strip()
+            if not continuing:
+                flush()
+                items.append(("op", "\n"))
+            i = pos
+            continue
         two = cmd[i:i + 2]
         if two in ("&&", "||"):
             flush()
@@ -355,8 +385,8 @@ def _split_items(cmd):
 def _tokens(seg):
     try:
         return shlex.split(seg)
-    except ValueError:
-        return seg.split()
+    except ValueError as exc:
+        raise _Malformed("the command cannot be parsed (%s)" % exc)
 
 
 def _unquote(word):
@@ -494,14 +524,13 @@ def _is_short_f(arg):
 
 
 def _force_flag(sub, args):
+    """The first force flag, skipping words that a value option such as --grep or -e consumes."""
     prev = None
     for a in args:
-        if a.startswith("--force"):
-            return a
-        if sub in FORCE_SUBS:
-            if _is_short_f(a):
-                return a
-        elif sub != "grep" and prev not in VALUE_OPTS and _is_short_f(a):
+        if prev in VALUE_OPTS:
+            prev = None
+            continue
+        if a.startswith("--force") or (sub != "grep" and _is_short_f(a)):
             return a
         prev = a
     return None
@@ -555,7 +584,7 @@ def _check_git(args, ctx, st, prefix=()):
         gbase = st.base
         for d in dirs:
             gbase = _join_dir(gbase, d, ctx)
-        if gbase is None or st.ambiguous:
+        if gbase is None or st.alts:
             return _deny("branch switch", "the directory for git %s is not known, so it is denied." % sub)
         if dirs or st.changed:
             branch = repo.read_branch(repo.find_repo(gbase, ctx.root))
@@ -586,35 +615,44 @@ def _check_git(args, ctx, st, prefix=()):
 
 
 def _check_write_target(target, st, ctx):
+    """A write target must be inside the repo from every directory the shell may be in."""
     if not target or target in SAFE_REDIRECT_TARGETS:
         return None
     expanded = _expand(target, ctx.home)
     if "$" in expanded or "`" in expanded:
         return _deny("write outside repo", "the target %s cannot be resolved. Use a plain path inside the repo." % target)
-    real = _resolve(expanded, st.base, ctx)
-    if real is None:
-        return _deny("write outside repo", "the directory is unknown after cd, so %s cannot be checked. Use an absolute path inside the repo." % target)
-    if not _inside_root(real, ctx):
-        return _outside_reason(target)
+    for b in st.possible():
+        real = _resolve(expanded, b, ctx)
+        if real is None:
+            return _deny("write outside repo", "the directory is not certain after cd, so %s cannot be checked. Use an absolute path inside the repo, or join the cd to the command with &&." % target)
+        if not _inside_root(real, ctx):
+            return _outside_reason(target)
     return None
 
 
-def _apply_cd(toks, st, ctx):
-    cmd = toks[0]
-    if cmd == "popd":
-        st.base, st.changed = None, True
-        return
-    args = [t for t in toks[1:] if t == "-" or not t.startswith("-")]
+def _apply_cd(toks, st, ctx, prev_op):
+    """Move every possible directory. A directory outside the repo becomes unknown."""
+    old = st.possible()
     st.changed = True
-    if not args:
-        st.base = os.path.realpath(ctx.home) if ctx.home else None
-        st.ambiguous = False
-        return
-    if st.ambiguous and not os.path.isabs(_expand(args[0], ctx.home)):
-        st.base = None
-        return
-    st.base = _join_dir(st.base, args[0], ctx)
-    st.ambiguous = False
+    if toks[0] == "popd":
+        target = None
+    else:
+        args = [t for t in toks[1:] if t == "-" or not t.startswith("-")]
+        target = args[0] if args else (ctx.home or None)
+
+    def move(b):
+        if target is None:
+            return None
+        d = _join_dir(b, target, ctx)
+        return d if d is not None and _inside_root(d, ctx) else None
+
+    st.base, moved = move(st.base), {move(a) for a in st.alts}
+    if prev_op == "||":
+        st.alts = moved | old
+    else:
+        st.chain |= old
+        st.alts = moved
+    st.alts.discard(st.base)
 
 
 def _analyze_segment(seg, ctx, st, depth):
@@ -677,8 +715,8 @@ def _analyze_shell(cmd, ctx, st, depth=0):
                     in_backtick = False
                 if stack:
                     st = stack.pop()
-            elif val != "&&":
-                _end_chain(st, ctx)
+            elif val in (";", "\n", "||", "&"):
+                _end_chain(st)
             continue
         if kind == "sub":
             reason = _analyze_shell(val, ctx, st.copy(), depth + 1)
@@ -694,20 +732,8 @@ def _analyze_shell(cmd, ctx, st, depth=0):
             next_op = items[idx + 1][1] if idx + 1 < len(items) and items[idx + 1][0] == "op" else None
             if prev_op == "|" or next_op in ("|", "&"):
                 st.base, st.changed = None, True
-            elif prev_op in ("&&", "||"):
-                # The cd may not run. Later commands in the same && chain run only if it did, so a cd
-                # into the repo holds until the chain ends. A cd out of the repo makes the directory unknown.
-                before = st.base
-                _apply_cd(toks, st, ctx)
-                if st.base != before:
-                    if before is not None and st.base is not None and _inside_root(st.base, ctx):
-                        st.pending.add(before)
-                        if prev_op == "||":
-                            _end_chain(st, ctx)
-                    else:
-                        st.base = None
             else:
-                _apply_cd(toks, st, ctx)
+                _apply_cd(toks, st, ctx, prev_op)
     return None
 
 
@@ -717,7 +743,10 @@ def _tool_name(event):
     name = event.get("tool_name", event.get("toolName", event.get("tool")))
     if not isinstance(name, str) or not name.strip():
         raise _Malformed("the tool name is missing or not a string")
-    return name.strip().split("/")[-1].split("__")[-1].lower()
+    short = name.strip().split("/")[-1].split("__")[-1].lower()
+    if not short:
+        raise _Malformed("the tool name %r has no tool part" % name)
+    return short
 
 
 def _tool_input(event):
