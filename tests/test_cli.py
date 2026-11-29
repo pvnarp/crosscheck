@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -399,16 +400,31 @@ class TaskTextTest(CliTestBase):
         code, out = self.next_task()
         self.assertEqual(code, 0)
         text = out["task"]["text"]
-        start = tasks_text.index(first_open)
-        rest = tasks_text[start:].splitlines()
-        block = [rest[0]]
-        for line in rest[1:]:
-            if line and not line[0].isspace():
-                break
-            block.append(line)
-        for line in block:
-            if line.strip():
-                self.assertIn(line.strip(), text)
+        # The block runs from the task's line to the next top-level line,
+        # without trailing blank lines. Compare it whole, in order.
+        start = tasks_text.index(first_open + "\n")
+        end_match = re.compile(r"^\S", re.M).search(tasks_text, start + len(first_open) + 1)
+        end = end_match.start() if end_match else len(tasks_text)
+        expected = tasks_text[start:end].rstrip("\n")
+        self.assertEqual(text, expected)
+        self.assertGreater(text.count("\n"), 2)
+
+    def test_malformed_checkbox_is_named_error(self):
+        write(os.path.join(self.spec_dir, "tasks.md"), "- [?] 1. Broken\n- [ ] 2. Later\n")
+        code, out = self.next_task()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["error"], "malformed_spec")
+        self.assertNotIn("task", out)
+        code, out = call("mark-done", {"repo": self.repo, "spec": self.spec, "task_id": "2"})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["error"], "malformed_spec")
+        self.assertEqual(read(os.path.join(self.spec_dir, "tasks.md")), "- [?] 1. Broken\n- [ ] 2. Later\n")
+
+    def test_invalid_requirement_id_is_named_error(self):
+        write(os.path.join(self.spec_dir, "tasks.md"), "- [ ] 1. Task\n  - [ ] 1.1 Sub\n    _Requirements: 1._\n")
+        code, out = self.next_task()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["error"], "unknown_requirement")
 
 
 class UsageErrorTest(unittest.TestCase):

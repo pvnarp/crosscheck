@@ -9,9 +9,12 @@ Requirement = namedtuple("Requirement", "id title story criteria")
 
 _STATES = {" ": "open", "-": "in_progress", "x": "done"}
 
-_TASK_RE = re.compile(r"^- \[([ \-x])\] (\d+)\. (.*?)\s*$")
-_SUB_RE = re.compile(r"^[ \t]+- \[([ \-x])\] (\d+\.\d+) (.*?)\s*$")
-_CITE_RE = re.compile(r"_Requirements:\s*([^_\n]*)_")
+_TASK_RE = re.compile(r"^- \[(.)\] (\d+)\. (.*?)\s*$")
+_SUB_RE = re.compile(r"^[ \t]+- \[(.)\] (\d+\.\d+) (.*?)\s*$")
+# A citation is a whole line, not a mention inside other text.
+_CITE_RE = re.compile(r"^\s*_Requirements:\s*([^_\n]*)_\s*$")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_REQ_ID_RE = re.compile(r"^\d+(\.\d+)?$")
 _REQ_HEAD_RE = re.compile(r"^### Requirement (\d+):\s*(.*?)\s*$")
 _CRIT_RE = re.compile(r"^(\d+)\.\s+(.*?)\s*$")
 _STORY_PREFIX = "**User story:**"
@@ -30,6 +33,16 @@ class MissingSpecFile(Exception):
     """tasks.md or requirements.md is missing."""
 
 
+class MalformedSpec(Exception):
+    """A task or sub-task checkbox holds something other than a space, - or x."""
+
+
+def _state(mark, number):
+    if mark not in _STATES:
+        raise MalformedSpec("line %d: checkbox [%s] is not [ ], [-] or [x]" % (number, mark))
+    return _STATES[mark]
+
+
 def _lines(text):
     return text.splitlines()
 
@@ -38,13 +51,29 @@ def parse_tasks(text):
     """Return a list of Task, one per top-level checkbox item."""
     tasks = []
     current = None
+    fence = None
     for number, raw in enumerate(_lines(text), start=1):
+        f = _FENCE_RE.match(raw)
+        if fence is not None:
+            # Inside a code fence nothing is a task, a sub-task or a citation.
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
+                fence = None
+            if raw and not raw[0].isspace() and current is not None:
+                tasks.append(current)
+                current = None
+            continue
+        if f:
+            fence = f.group(1)
+            if raw and not raw[0].isspace() and current is not None:
+                tasks.append(current)
+                current = None
+            continue
         m = _TASK_RE.match(raw)
         if m:
             if current is not None:
                 tasks.append(current)
             current = {
-                "id": m.group(2), "title": m.group(3), "state": _STATES[m.group(1)],
+                "id": m.group(2), "title": m.group(3), "state": _state(m.group(1), number),
                 "ids": [], "subs": [], "line": number,
             }
             continue
@@ -57,7 +86,7 @@ def parse_tasks(text):
             continue
         s = _SUB_RE.match(raw)
         if s:
-            current["subs"].append(Subtask(s.group(2), s.group(3), _STATES[s.group(1)], number))
+            current["subs"].append(Subtask(s.group(2), s.group(3), _state(s.group(1), number), number))
         c = _CITE_RE.search(raw)
         if c:
             for rid in c.group(1).split(","):
@@ -73,15 +102,16 @@ def task_block(text, task):
     """The task's lines from tasks.md, verbatim: its own line, every sub-task with
     its detail lines, and its citations. The block ends where parse_tasks ends it,
     at the next line that is not indented. Trailing blank lines are dropped."""
-    lines = _lines(text)[task.line - 1:]
+    lines = text.splitlines(keepends=True)[task.line - 1:]
     block = lines[:1]
     for raw in lines[1:]:
-        if raw and not raw[0].isspace():
+        if raw.strip("\r\n") and not raw[0].isspace():
             break
         block.append(raw)
-    while block and not block[-1].strip():
+    while len(block) > 1 and not block[-1].strip():
         block.pop()
-    return "\n".join(block)
+    # Line endings inside the block are kept as written; the last one is dropped.
+    return "".join(block).rstrip("\r\n")
 
 
 def next_open_task(tasks):
@@ -144,7 +174,9 @@ def requirement_text(reqs, ids):
     order = []
     picked = {}
     for rid in ids:
-        num, _, crit = str(rid).partition(".")
+        if not isinstance(rid, str) or not _REQ_ID_RE.match(rid):
+            raise UnknownRequirement("invalid requirement id: %r" % (rid,))
+        num, _, crit = rid.partition(".")
         req = reqs.get(num)
         if req is None:
             raise UnknownRequirement("unknown requirement id: %s" % rid)

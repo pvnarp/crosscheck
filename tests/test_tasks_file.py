@@ -303,5 +303,66 @@ class OwnSpecTest(unittest.TestCase):
             self.assertEqual(task, [t for t in tasks if t.state == "open"][0])
 
 
+REVIEW_REQS = """### Requirement 1: One
+
+**User story:** As the owner, I want one thing.
+
+#### Acceptance criteria
+
+1. THE app SHALL do one.
+"""
+
+
+class ReviewFindingTest(unittest.TestCase):
+    """Regression tests for the task 4 Codex review findings (IAC-700)."""
+
+    def test_task_inside_a_code_fence_is_not_a_task(self):
+        text = ("# Plan\n\n```md\n- [ ] 9. Example\n  - [ ] 9.1 Example sub\n```\n\n"
+                "- [ ] 1. Real\n  - [ ] 1.1 Real sub\n")
+        tasks = tasks_file.parse_tasks(text)
+        self.assertEqual([t.id for t in tasks], ["1"])
+        self.assertEqual(tasks_file.next_open_task(tasks).id, "1")
+        self.assertEqual(tasks_file.mark_done(text, "1"),
+                         text.replace("- [ ] 1. Real", "- [x] 1. Real").replace("- [ ] 1.1", "- [x] 1.1"))
+        with self.assertRaises(tasks_file.UnknownTask):
+            tasks_file.mark_done(text, "9")
+
+    def test_tilde_fence_is_skipped_too(self):
+        text = "~~~\n- [ ] 9. Example\n~~~\n- [ ] 1. Real\n"
+        self.assertEqual([t.id for t in tasks_file.parse_tasks(text)], ["1"])
+
+    def test_malformed_checkbox_is_an_error(self):
+        for bad in ("- [?] 1. Broken\n- [ ] 2. Later\n",
+                    "- [X] 1. Upper\n- [ ] 2. Later\n",
+                    "- [ ] 1. Fine\n  - [?] 1.1 Broken sub\n- [ ] 2. Later\n"):
+            with self.assertRaises(tasks_file.MalformedSpec, msg=bad):
+                tasks_file.parse_tasks(bad)
+
+    def test_inline_citation_text_is_not_a_citation(self):
+        text = "- [ ] 1. Task\n  - [ ] 1.1 Document the literal `_Requirements: 99_` here\n"
+        task = tasks_file.parse_tasks(text)[0]
+        self.assertEqual(task.requirement_ids, [])
+
+    def test_citation_line_is_still_read(self):
+        text = "- [ ] 1. Task\n  - [ ] 1.1 Sub\n    _Requirements: 1.1, 2_\n"
+        self.assertEqual(tasks_file.parse_tasks(text)[0].requirement_ids, ["1.1", "2"])
+
+    def test_invalid_requirement_id_is_unknown(self):
+        reqs = tasks_file.parse_requirements(REVIEW_REQS)
+        for bad in ("1.", ".1", "1.1.1", "a", "1.x", " "):
+            with self.assertRaises(tasks_file.UnknownRequirement, msg=repr(bad)):
+                tasks_file.requirement_text(reqs, [bad])
+        self.assertIn("do one", tasks_file.requirement_text(reqs, ["1"]))
+        self.assertIn("do one", tasks_file.requirement_text(reqs, ["1.1"]))
+
+    def test_task_block_keeps_line_endings(self):
+        text = "- [ ] 1. First\r\n  - [ ] 1.1 Sub\r\n    more\r\n\r\n- [ ] 2. Next\r\n"
+        task = tasks_file.parse_tasks(text)[0]
+        self.assertEqual(tasks_file.task_block(text, task), "- [ ] 1. First\r\n  - [ ] 1.1 Sub\r\n    more")
+        text = "- [ ] 1. First\r\n  - [ ] 1.1 Sub"
+        task = tasks_file.parse_tasks(text)[0]
+        self.assertEqual(tasks_file.task_block(text, task), "- [ ] 1. First\r\n  - [ ] 1.1 Sub")
+
+
 if __name__ == "__main__":
     unittest.main()

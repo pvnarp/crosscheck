@@ -77,6 +77,8 @@ def next_task(data):
         req_text = tasks_file.requirement_text(reqs, task.requirement_ids)
     except tasks_file.MissingSpecFile as exc:
         return {"error": "missing_spec_file", "message": str(exc)}
+    except tasks_file.MalformedSpec as exc:
+        return {"error": "malformed_spec", "message": str(exc)}
     except tasks_file.UnknownRequirement as exc:
         return {"error": "unknown_requirement", "message": str(exc)}
     return {
@@ -111,6 +113,8 @@ def mark_done(data):
         new_text = tasks_file.mark_done(text, task_id)
     except tasks_file.UnknownTask as exc:
         return {"error": "unknown_task", "message": str(exc)}
+    except tasks_file.MalformedSpec as exc:
+        return {"error": "malformed_spec", "message": str(exc)}
     if new_text != text:
         try:
             with open(path, "w", encoding="utf-8", newline="") as fh:
