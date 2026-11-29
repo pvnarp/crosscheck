@@ -8,8 +8,8 @@ container with `python3 -m unittest` from `/work/crosscheck`. Workers cannot run
 repo commands from the Mac. Never commit, push or change branches. Do not edit tests to make them pass; stop
 and say why one looks wrong.
 
-- [ ] 1. Guard as a Crew hook, with the app test script
-  - [ ] 1.1 Write `tests/__init__.py`, `tests/test_repo.py` and `tests/test_guard.py` first. Repo finder:
+- [x] 1. Guard as a Crew hook, with the app test script
+  - [x] 1.1 Write `tests/__init__.py`, `tests/test_repo.py` and `tests/test_guard.py` first. Repo finder:
     a path inside a temp repo resolves to the nearest ancestor with `.git`; a repo nested inside another repo
     resolves to the inner one; a path with no `.git` above it falls back to the given `root`; the current
     branch is read from the found repo's `.git/HEAD` (a nested repo gives its own branch, not the outer
@@ -31,7 +31,7 @@ and say why one looks wrong.
     redirect and `tee` targets outside the root denied; empty and invalid JSON input exits 2. Add a few
     subprocess tests for exit code 2 and the stderr reason.
     _Requirements: 1.6, 8.1, 8.2, 8.3, 8.4, 8.5_
-  - [ ] 1.2 Write `crosscheck/__init__.py`, `crosscheck/repo.py` (`find_repo(path, root)` and a branch reader)
+  - [x] 1.2 Write `crosscheck/__init__.py`, `crosscheck/repo.py` (`find_repo(path, root)` and a branch reader)
     and `crosscheck/guard.py` with `decide(event, root, home, current_branch)` and a `main()` that reads the
     event JSON on stdin, takes `--root`, `--home` and `--trace-keys FILE` from argv (defaults
     `/work/crosscheck` and the process home), finds the repo from the event's `cwd` (else `--root`), prints a
@@ -39,13 +39,13 @@ and say why one looks wrong.
     path keys of read, write and search tools and the command string of shell tools, never file content keys.
     Make the tests pass.
     _Requirements: 1.6, 8.1, 8.2, 8.3, 8.4, 8.5_
-  - [ ] 1.3 Write `tests/test_install_guard.py` first (missing file, existing entries kept, same-name entry
+  - [x] 1.3 Write `tests/test_install_guard.py` first (missing file, existing entries kept, same-name entry
     replaced, invalid JSON refused and untouched, run twice gives one entry), then
     `crosscheck/install_guard.py` with `python3 -m crosscheck.install_guard [--hooks-file PATH]`, default
     `~/.kiro/crew/hooks.json`. Entry: name `crosscheck-guard`, event `PreToolUse`, matcher `*`, timeout 10,
     command `python3 /work/crosscheck/crosscheck/guard.py`.
     _Requirements: 8.6_
-  - [ ] 1.4 Write `tests/test_app_test_script.py` first: copy `local-ci/app-test.sh` into
+  - [x] 1.4 Write `tests/test_app_test_script.py` first: copy `local-ci/app-test.sh` into
     `<tmp>/local-ci/` of a temp tree (the script derives the repo root from its own path) and check that it
     exits non-zero when the tree has a failing test, exits non-zero when the tree has no tests (Python 3.12's
     unittest exits 5), and exits 0 when the tree has one passing test. Then create `local-ci/app-test.sh`:
