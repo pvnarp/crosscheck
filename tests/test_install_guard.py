@@ -72,6 +72,14 @@ class InstallGuardTest(unittest.TestCase):
         with open(self.path) as fh:
             self.assertEqual(fh.read(), '{"hooks": "nope"}')
 
+    def test_non_standard_json_constants_refused_and_untouched(self):
+        for text in ['{"hooks": [], "timeout": NaN}', '{"hooks": [], "x": Infinity}', '{"hooks": [], "x": -Infinity}']:
+            with self.subTest(text=text):
+                self.write(text)
+                self.assertNotEqual(self.run_main(["--hooks-file", self.path]), 0)
+                with open(self.path) as fh:
+                    self.assertEqual(fh.read(), text)
+
     def test_run_twice_gives_one_entry(self):
         self.run_main(["--hooks-file", self.path])
         self.run_main(["--hooks-file", self.path])

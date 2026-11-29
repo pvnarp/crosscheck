@@ -2,12 +2,15 @@
 
 Exit 0 allows. Exit 2 denies, with a one-line reason on stderr. Any error exits 2.
 The shell checks are pattern based. A command built at run time can evade them.
+Shell commands are first syntax checked with `bash -n`, which runs nothing. bash is required:
+without it every shell call is denied.
 """
 import fnmatch
 import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 if __package__ in (None, ""):
@@ -793,7 +796,7 @@ def _analyze_shell(cmd, ctx, st, depth=0):
             prev_op = items[idx - 1][1] if idx > 0 and items[idx - 1][0] == "op" else None
             next_op = items[idx + 1][1] if idx + 1 < len(items) and items[idx + 1][0] == "op" else None
             after = _tokens(items[idx + 2][1]) if idx + 2 < len(items) and items[idx + 2][0] == "seg" else []
-            certain = next_op == "||" and bool(after) and after[0] in ("exit", "return")
+            certain = next_op == "||" and bool(after) and after[0] == "exit"
             if prev_op == "|" or next_op in ("|", "&"):
                 st.base, st.changed = None, True
             elif keyword in ("then", "else", "elif", "do"):
@@ -884,6 +887,22 @@ def _tool_paths(name, tool_input, is_write, is_pathy):
     return paths
 
 
+def _reject_constant(name):
+    raise ValueError("%s is not valid JSON" % name)
+
+
+def _syntax_check(cmd):
+    """Deny any shell syntax error. bash -n reads the command and runs nothing."""
+    try:
+        proc = subprocess.run(["bash", "-n", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _Malformed("the shell syntax could not be checked (%s)" % exc)
+    if proc.returncode != 0:
+        first = (proc.stderr.strip().splitlines() or ["syntax error"])[0]
+        raise _Malformed("the command has a shell syntax error: %s" % first)
+
+
 def _decide(event, root, home, current_branch):
     name = _tool_name(event)
     tool_input = _tool_input(event)
@@ -899,6 +918,7 @@ def _decide(event, root, home, current_branch):
     if is_shell_name and (cmd is None or not cmd.strip()):
         raise _Malformed("the shell command is missing or empty")
     if cmd is not None:
+        _syntax_check(cmd)
         if _signin_hit(cmd, ctx):
             return False, _signin_reason()
         reason = _analyze_shell(cmd, ctx, _start_state(tool_input, ctx))
@@ -954,7 +974,7 @@ def main(argv=None, stdin=None, stderr=None):
         text = stdin.read()
         if not text.strip():
             raise ValueError("empty input")
-        event = json.loads(text)
+        event = json.loads(text, parse_constant=_reject_constant)
         if not isinstance(event, dict):
             raise ValueError("input is not a JSON object")
         if trace:

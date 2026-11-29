@@ -17,6 +17,14 @@ ENTRY = {
 }
 
 
+class _BadConstant(ValueError):
+    pass
+
+
+def _reject_constant(name):
+    raise _BadConstant("%s is not valid JSON" % name)
+
+
 def default_path():
     return os.path.join(os.path.expanduser("~"), ".kiro", "crew", "hooks.json")
 
@@ -27,8 +35,8 @@ def install(path):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as fh:
             try:
-                data = json.load(fh)
-            except json.JSONDecodeError as exc:
+                data = json.load(fh, parse_constant=_reject_constant)
+            except (json.JSONDecodeError, _BadConstant) as exc:
                 raise ValueError("%s is not valid JSON (%s)" % (path, exc))
         if not isinstance(data, dict):
             raise ValueError("%s does not hold a JSON object" % path)

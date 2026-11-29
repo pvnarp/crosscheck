@@ -784,11 +784,13 @@ class ReviewRound2Test(Base):
     # R6.5 cd ... || exit stops the shell when the cd fails.
     def test_cd_or_exit(self):
         os.makedirs(os.path.join(self.root, "tests"))
-        for c in ["cd tests || exit 1\npython3 -m unittest > ../results.txt", "cd tests || exit; echo x > ../r.txt",
-                  "cd tests || return 1; echo x > ../r.txt"]:
+        for c in ["cd tests || exit 1\npython3 -m unittest > ../results.txt", "cd tests || exit; echo x > ../r.txt"]:
             with self.subTest(c=c):
                 self.allow(self.ev(c))
-        self.deny(self.ev("cd tests || echo no; echo x > ../r.txt"))
+        # return at the top level of bash -c reports an error and the shell goes on.
+        for c in ["cd tests || echo no; echo x > ../r.txt", "cd tests || return 1; echo x > ../r.txt"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
 
     # R6.6 A brace group opened after && runs only if the cd ran.
     def test_brace_group_after_cd(self):
@@ -808,6 +810,28 @@ class ReviewRound2Test(Base):
         for cmd in ["git status &&", "ls ||", "ls |", "python3 -m unittest >", "echo x >>", "echo x 2>"]:
             with self.subTest(cmd=cmd):
                 self.deny({"tool_name": "Bash", "tool_input": {"cmd": cmd}})
+
+    # R7.2 Any shell syntax error denies, checked with bash -n (which runs nothing).
+    def test_syntax_errors_deny(self):
+        for cmd in ["git status && || true", "(git status", "if true; then git status", "cat <", "for x in; do",
+                    "echo $(ls", "case x in"]:
+            with self.subTest(cmd=cmd):
+                allow, reason = self.decide({"tool_name": "Bash", "tool_input": {"cmd": cmd}})
+                self.assertFalse(allow)
+                self.assertTrue(reason)
+        marker = os.path.join(self.root, "ran.txt")
+        self.deny({"tool_name": "Bash", "tool_input": {"cmd": "touch %s; (" % marker}})
+        self.assertFalse(os.path.exists(marker), "the syntax check must not run the command")
+        self.allow({"tool_name": "Bash", "tool_input": {"cmd": "if true; then echo ok; fi"}})
+
+    # R7.3 Invalid JSON constants in the hook input deny.
+    def test_main_denies_nan(self):
+        for text in ['{"tool_name": "Bash", "tool_input": {"cmd": "pwd"}, "x": NaN}',
+                     '{"tool_name": "Bash", "tool_input": {"cmd": "pwd"}, "x": Infinity}']:
+            with self.subTest(text=text):
+                err = io.StringIO()
+                self.assertEqual(guard.main(["--root", self.root, "--home", self.home], io.StringIO(text), err), 2)
+                self.assertTrue(err.getvalue().strip())
 
     # Nesting past the depth limit must deny, not allow.
     def test_deep_nesting_denied(self):
