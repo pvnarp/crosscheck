@@ -793,6 +793,28 @@ class ReviewRound2Test(Base):
                 self.deny(self.ev(c))
 
     # R6.6 A brace group opened after && runs only if the cd ran.
+    # R8.1 env -C or --chdir starts the child command in another directory.
+    def test_env_chdir_moves_child(self):
+        os.makedirs(os.path.join(self.root, "tests"))
+        t = self.tmp
+        for c in ["env -C %s sh -c 'pwd > location.txt'" % t, "env --chdir=%s sh -c 'echo x > a.txt'" % t,
+                  "env --chdir %s bash -c 'echo x > a.txt'" % t, "env -C%s sh -c 'echo x > a.txt'" % t,
+                  "env -C %s tee a.txt" % t, "env -C tests sh -c 'echo x > ../../a.txt'"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("env -C tests sh -c 'echo x > a.txt'"))
+        self.allow(self.ev("env -C tests python3 -m unittest > results.txt"))
+
+    # R8.2 builtin cd, command cd and VAR=x cd change the shell's directory too.
+    def test_prefixed_cd(self):
+        os.makedirs(os.path.join(self.root, "tests"))
+        t = self.tmp
+        for c in ["builtin cd %s && pwd > location.txt" % t, "command cd %s; echo x > a.txt" % t,
+                  "FOO=1 cd %s; echo x > a.txt" % t, "builtin cd tests && echo x > ../../a.txt"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("builtin cd tests && echo x > ../a.txt"))
+
     def test_brace_group_after_cd(self):
         self.allow(self.ev("cd tests && {\npython3 -m unittest > ../results.txt\n}"))
         self.deny(self.ev("cd tests && {\necho x > ../../r.txt\n}"))

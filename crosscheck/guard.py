@@ -717,12 +717,50 @@ def _apply_cd(toks, st, ctx, prev_op, certain=False):
     st.alts.discard(st.base)
 
 
+def _env_chdir(toks):
+    """The directory `env -C DIR` or `env --chdir=DIR` starts its command in, or None."""
+    for k, t in enumerate(toks):
+        if os.path.basename(t) != "env":
+            continue
+        rest = toks[k + 1:]
+        for j, a in enumerate(rest):
+            if a in ("-C", "--chdir"):
+                return rest[j + 1] if j + 1 < len(rest) else ""
+            if a.startswith("--chdir="):
+                return a[len("--chdir="):]
+            if a.startswith("-C"):
+                return a[2:]
+            if not a.startswith("-") and not re.match(r"^\w+=", a):
+                break
+    return None
+
+
+def _strip_cd_prefix(toks):
+    """Drop words before a cd that still run it in this shell: keywords, builtin, command, VAR=x.
+
+    Returns the last keyword dropped, or None.
+    """
+    keyword = None
+    while toks and (toks[0] in KEYWORDS or toks[0] in ("builtin", "command") or re.match(r"^\w+=", toks[0])):
+        word = toks.pop(0)
+        if word in KEYWORDS:
+            keyword = word
+    return keyword
+
+
 def _analyze_segment(seg, ctx, st, depth):
     raw = _tokens(seg)
     if not raw:
         return None
     targets, stripped = _scan_redirects(seg)
     toks = _tokens(stripped) or raw
+    chdir = _env_chdir(toks)
+    if chdir is not None:
+        # The child command runs in that directory; this shell's own redirects do not move.
+        outer, st = st, st.copy()
+        _apply_cd(["cd", chdir] if chdir else ["popd"], st, ctx, None, certain=True)
+    else:
+        outer = st
     for idx, t in enumerate(toks):
         if os.path.basename(t) in SHELLS:
             for j in range(idx + 1, len(toks) - 1):
@@ -744,7 +782,7 @@ def _analyze_segment(seg, ctx, st, depth):
         if reason:
             return reason
     for target in targets:
-        reason = _check_write_target(target, st, ctx)
+        reason = _check_write_target(target, outer, ctx)
         if reason:
             return reason
     for k, t in enumerate(toks):
@@ -789,9 +827,7 @@ def _analyze_shell(cmd, ctx, st, depth=0):
         if reason:
             return reason
         toks = _tokens(val)
-        keyword = None
-        while toks and toks[0] in KEYWORDS:
-            keyword = toks.pop(0)
+        keyword = _strip_cd_prefix(toks)
         if toks and toks[0] in ("cd", "pushd", "popd"):
             prev_op = items[idx - 1][1] if idx > 0 and items[idx - 1][0] == "op" else None
             next_op = items[idx + 1][1] if idx + 1 < len(items) and items[idx + 1][0] == "op" else None
