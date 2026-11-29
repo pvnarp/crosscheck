@@ -1,0 +1,23 @@
+{
+  "name": "crosscheck",
+  "version": "0.1.0",
+  "displayName": "Crosscheck",
+  "description": "Runs a repo's Kiro spec one task at a time. Kiro builds, a script runs the check command, a Codex or Claude Code worker reviews the diff read only, and a person approves. Crew's Claude Code and Codex backends and the worker harness option are Experimental.",
+  "agents": [
+    "agents/crosscheck-builder.json",
+    "agents/crosscheck-reviewer.json",
+    "agents/crosscheck-conductor.json"
+  ],
+  "ui": {
+    "pages": [
+      {
+        "route": "/apps/crosscheck",
+        "label": "Crosscheck"
+      }
+    ]
+  },
+  "permissions": {
+    "api": [],
+    "network": false
+  }
+}
