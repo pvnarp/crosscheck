@@ -27,12 +27,15 @@ Evidence:
 - The run created `.claude/settings.local.json` at `/work/crosscheck/.claude/settings.local.json`, inside the
   repo. It holds `{}` (3 bytes, no allowed tools). `.gitignore` now lists it.
 
-Result: PASS.
+Result: PASS, with a gap. The file exists, but the harness comes from the session_create reply ("on harness
+claude") and the Claude Code settings file Crew wrote, not from the session tree row task 2.2 names. That row
+was not recorded.
 
 Limits: one write only. The Claude Code version is outside the tested range. Approval behaviour was only
 observed as "no prompt row seen".
 
-Credit delta: no separate reading for S1. S1 and S2 together: 8.54 (see S2).
+Credit delta: not measured for S1 alone. The reading after S1 was not recorded, so S1 and S2 have only a
+combined delta of 8.54 (see S2).
 
 Fallback: none set.
 
@@ -60,12 +63,14 @@ Result: PASS, with limits.
 Limits:
 - The harness for each step is inferred (the Kiro step failed with a Kiro agent-mode error, the Codex step
   answered with the file content). No field shows it.
-- Not tested: saving with `/workflow <name>`. Crew docs say the library is saved through
-  `propose_change(kind='workflow.save')`, which needs the owner.
+- Not tested: saving a script to the Workflows library and running it. Crew docs say a script is saved through
+  `propose_change(kind='workflow.save')`, which needs the owner, and a saved one runs with
+  `/workflow <name> [input]`.
 - Not tested: whether `ctx.approve` pauses for a person. Its source shows it raises RuntimeError when no approve
   port is wired for the run.
 
-Credit delta: before 2601.88, after S1 and S2 together 2610.42, a combined delta of 8.54.
+Credit delta: not measured for S2 alone. Before 2601.88, after S1 and S2 together 2610.42, a combined delta
+of 8.54.
 
 Fallback: none set.
 
