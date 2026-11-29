@@ -68,12 +68,30 @@ class _State:
         self.changed = False
         # True after a cd that may not have run, when both possible directories are inside the repo.
         self.ambiguous = False
+        # Directories the shell may be in if the current && chain is cut short by a failed cd.
+        self.pending = set()
 
     def copy(self):
         other = _State(self.base)
         other.changed = self.changed
         other.ambiguous = self.ambiguous
+        other.pending = set(self.pending)
         return other
+
+
+def _end_chain(st, ctx):
+    """An && chain ended: a cd inside it may not have run, so any pending directory is possible."""
+    if not st.pending:
+        return
+    options = st.pending | {st.base}
+    st.pending = set()
+    if None in options:
+        st.base = None
+    elif len(options) > 1:
+        if all(_inside_root(o, ctx) for o in options):
+            st.ambiguous = True
+        else:
+            st.base = None
 
 
 def _deny(rule, advice):
@@ -187,7 +205,10 @@ def _add_path_value(val, out, strict):
             if isinstance(item, str):
                 out.append(item)
             elif isinstance(item, dict):
+                before = len(out)
                 _collect_paths(item, out, strict)
+                if strict and len(out) == before:
+                    raise _Malformed("a path list item names no path")
             elif strict:
                 raise _Malformed("a path value is not a string")
     elif isinstance(val, dict):
@@ -656,6 +677,8 @@ def _analyze_shell(cmd, ctx, st, depth=0):
                     in_backtick = False
                 if stack:
                     st = stack.pop()
+            elif val != "&&":
+                _end_chain(st, ctx)
             continue
         if kind == "sub":
             reason = _analyze_shell(val, ctx, st.copy(), depth + 1)
@@ -672,13 +695,15 @@ def _analyze_shell(cmd, ctx, st, depth=0):
             if prev_op == "|" or next_op in ("|", "&"):
                 st.base, st.changed = None, True
             elif prev_op in ("&&", "||"):
-                # The cd may not run, so either directory is possible afterwards.
+                # The cd may not run. Later commands in the same && chain run only if it did, so a cd
+                # into the repo holds until the chain ends. A cd out of the repo makes the directory unknown.
                 before = st.base
                 _apply_cd(toks, st, ctx)
                 if st.base != before:
-                    if before is not None and st.base is not None and _inside_root(before, ctx) \
-                            and _inside_root(st.base, ctx):
-                        st.ambiguous = True
+                    if before is not None and st.base is not None and _inside_root(st.base, ctx):
+                        st.pending.add(before)
+                        if prev_op == "||":
+                            _end_chain(st, ctx)
                     else:
                         st.base = None
             else:
@@ -712,6 +737,8 @@ def _command_of(tool_input):
             if isinstance(val, str):
                 return val
             if isinstance(val, list) and all(isinstance(v, str) for v in val):
+                if not val or not val[0].strip():
+                    raise _Malformed("the command list is empty or has no program")
                 return " ".join(shlex.quote(v) for v in val)
             raise _Malformed("the command is not a string or list of strings")
     return None
@@ -762,6 +789,9 @@ def _tool_paths(name, tool_input, is_write, is_pathy):
 def _decide(event, root, home, current_branch):
     name = _tool_name(event)
     tool_input = _tool_input(event)
+    cwd = event.get("cwd")
+    if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+        raise _Malformed("the event cwd is not a usable path")
     ctx = _Ctx(root, home, current_branch, event.get("cwd"))
     is_shell_name = name in SHELL_TOOLS
     is_write = name in WRITE_TOOLS or any(w in name for w in WRITE_WORDS)

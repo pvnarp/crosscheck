@@ -651,6 +651,39 @@ class ReviewRound2Test(Base):
             with self.subTest(c=c):
                 self.allow(self.ev(c))
 
+    # R4.1 Commands after && run only if the cd ran, so a cd into the repo holds for the rest of the chain.
+    def test_cd_into_repo_holds_for_its_and_chain(self):
+        t, r = self.tmp, self.root
+        for c in ["test -d %s && cd %s && python3 -m unittest > results.txt" % (r, r),
+                  "true && cd %s && echo x > a.txt && echo y > b.txt" % r,
+                  "true && cd %s && (echo x > a.txt)" % r]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c, cwd=t))
+        for c in ["test -d %s && cd %s; echo x > a.txt" % (r, r), "true && cd %s || echo x > a.txt" % r,
+                  "true && cd %s && true; echo x > a.txt" % r]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c, cwd=t))
+
+    # R4.2 to R4.4 More unusable inputs.
+    def test_unusable_inputs_round4(self):
+        for ev in [{"tool_name": "Bash", "tool_input": {"cmd": [""]}},
+                   {"tool_name": "Bash", "tool_input": {"cmd": ["  ", "x"]}},
+                   {"tool_name": "Read", "tool_input": {"paths": ["README.md", {}]}},
+                   {"tool_name": "Bash", "cwd": [], "tool_input": {"cmd": "git status"}},
+                   {"tool_name": "Bash", "cwd": 5, "tool_input": {"cmd": "git status"}},
+                   {"tool_name": "Bash", "cwd": "", "tool_input": {"cmd": "git status"}}]:
+            with self.subTest(ev=ev):
+                self.deny(ev)
+        self.allow({"tool_name": "Bash", "cwd": None, "tool_input": {"cmd": "git status"}})
+        self.allow({"tool_name": "Bash", "tool_input": {"cmd": ["git", "status"]}})
+
+    def test_main_denies_wrong_cwd_type(self):
+        err = io.StringIO()
+        rc = guard.main(["--root", self.root, "--home", self.home],
+                        io.StringIO(json.dumps({"tool_name": "Bash", "cwd": [], "tool_input": {"cmd": "ls"}})), err)
+        self.assertEqual(rc, 2)
+        self.assertTrue(err.getvalue().strip())
+
     # Nesting past the depth limit must deny, not allow.
     def test_deep_nesting_denied(self):
         import shlex
