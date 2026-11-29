@@ -596,6 +596,61 @@ class ReviewRound2Test(Base):
             with self.subTest(c=c):
                 self.allow(self.ev(c))
 
+    # R3.1 Input redirects attached to a git word.
+    def test_input_redirect_attached_to_git_word(self):
+        for c in ["git push<input.txt", "git commit -F-<msg.txt", "git push<<<x", "git push <in.txt",
+                  "git push<>rw.txt"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.deny(self.ev("echo x <>%s" % self.out()))
+        self.allow(self.ev("git apply --check<p.diff"))
+        self.allow(self.ev("python3 t.py <in.txt"))
+
+    # R3.2 A cd after && or || may not run, so the directory after it is unknown.
+    def test_conditional_cd_makes_base_unknown(self):
+        t = self.tmp
+        for c in ["cd %s && false && cd %s; echo ok > report.txt" % (t, self.root),
+                  "cd %s; false || cd %s; echo ok > report.txt" % (t, self.root),
+                  "cd %s; true && cd %s; echo ok > report.txt" % (t, self.root)]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("cd sub && echo ok > report.txt"))
+        self.allow(self.ev("cd %s && echo ok > report.txt" % self.root, cwd=t))
+
+    # When both possible directories are inside the repo, writes stay allowed, but a later relative
+    # cd or a branch switch cannot be judged.
+    def test_conditional_cd_inside_repo(self):
+        self.allow(self.ev("mkdir -p tests && cd tests && echo x > t.txt"))
+        self.allow(self.ev("git status && cd tests && cd %s && echo x > t.txt" % self.root))
+        self.deny(self.ev("mkdir -p a && cd a && cd ../.. && echo x > t.txt"))
+        self.deny(self.ev("true && cd sub && cd ../../home && cat " + SignInTest.PATHS[1]))
+        self.deny(self.ev("true && cd sub && git checkout main"), branch="main")
+
+    # R3.3 Unusable inputs that still exited 0.
+    def test_more_unusable_inputs(self):
+        for ev in [{"tool_name": "exec_command", "tool_input": {}},
+                   {"tool_name": "Bash", "tool_input": {"cmd": []}},
+                   {"tool_name": "Bash", "tool_input": {"command": "   "}},
+                   {"tool_name": "Read", "tool_input": {"path": {}}},
+                   {"tool_name": "Read", "tool_input": {"file_path": []}},
+                   {"tool_name": "Read", "tool_input": {}},
+                   {"tool_name": "fs_read", "tool_input": {"operations": []}}]:
+            with self.subTest(ev=ev):
+                self.deny(ev)
+        self.allow({"tool_name": "Grep", "tool_input": {"pattern": "x"}})
+        self.allow({"tool_name": "Glob", "tool_input": {"pattern": "*.py"}})
+
+    # With the directory unknown, a relative path that ends like a sign-in file is denied.
+    def test_signin_read_with_unknown_directory(self):
+        codex, kiro = SignInTest.PATHS[1], "kiro-cli/data.sqlite3"
+        for c in ['cd "$X" && cat ' + codex, "cat $X/" + codex, "cat ${X}/" + codex, "cd - && cat " + kiro,
+                  'cd "$X" && cat ' + codex.split("/")[1], "true && cd .. && cat " + codex]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        for c in ['cd "$X" && ls', 'cd "$X" && ls *', "cat $X/notes.md", "echo $PATH"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+
     # Nesting past the depth limit must deny, not allow.
     def test_deep_nesting_denied(self):
         import shlex

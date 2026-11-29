@@ -15,10 +15,12 @@ if __package__ in (None, ""):
 
 from crosscheck import repo  # noqa: E402
 
-SHELL_TOOLS = {"shell", "execute_bash", "bash", "run_command", "control_bash_process"}
+SHELL_TOOLS = {"shell", "execute_bash", "bash", "run_command", "control_bash_process", "exec_command",
+               "shell_command", "local_shell", "run_shell_command", "execute_command"}
 WRITE_TOOLS = {"write", "fs_write", "edit", "multiedit", "str_replace", "fs_append", "delete_file", "apply_patch"}
 WRITE_WORDS = ("write", "edit", "patch", "create", "delete", "move", "rename")
 READ_TOOLS = {"fs_read", "read", "grep", "glob"}
+NEEDS_PATH = {"fs_read", "read"}
 PATH_KEYS = {"path", "file_path", "filepath", "paths", "file", "image_paths", "notebook_path"}
 CONTENT_KEYS = {"content", "file_text", "new_str", "old_str", "patch", "diff", "new_string", "old_string",
                 "text", "contents"}
@@ -64,10 +66,13 @@ class _State:
     def __init__(self, base):
         self.base = base
         self.changed = False
+        # True after a cd that may not have run, when both possible directories are inside the repo.
+        self.ambiguous = False
 
     def copy(self):
         other = _State(self.base)
         other.changed = self.changed
+        other.ambiguous = self.ambiguous
         return other
 
 
@@ -118,15 +123,37 @@ def _signin_token(tok, st, ctx):
                 continue
             e = _expand(c, ctx.home)
             if "$" in e:
+                # The directory is a variable: judge the part after it as a relative path.
+                if _signin_tail(re.sub(r"^.*\$(\{\w*\}|\w*)", "", e)):
+                    return True
                 continue
             if os.path.isabs(e):
                 p = e
             elif st.base is not None:
                 p = os.path.join(st.base, e)
+            elif _signin_tail(e):
+                return True
             else:
                 continue
             if _signin_path(p, ctx):
                 return True
+    return False
+
+
+def _signin_tail(rel):
+    """With the directory unknown, True if a relative path could name a sign-in file: it starts
+    with the tail of a sign-in path, such as auth.json, .codex/auth.json or kiro-cli/data.sqlite3."""
+    comps = [x for x in os.path.normpath(rel.lstrip("/")).split("/") if x not in ("", ".", "..")]
+    tails = set()
+    for r in SIGNIN_RELS:
+        parts = r.split("/")
+        tails.update("/".join(parts[k:]) for k in range(len(parts)))
+    for length in range(1, len(comps) + 1):
+        head = "/".join(comps[:length])
+        if not head.strip("*?/"):
+            continue
+        if any(fnmatch.fnmatchcase(t, head) for t in tails):
+            return True
     return False
 
 
@@ -164,9 +191,14 @@ def _add_path_value(val, out, strict):
             elif strict:
                 raise _Malformed("a path value is not a string")
     elif isinstance(val, dict):
+        before = len(out)
         _collect_paths(val, out, strict)
+        if strict and len(out) == before:
+            raise _Malformed("a path value names no path")
     elif strict:
         raise _Malformed("a path value is not a string or list of strings")
+    if strict and isinstance(val, list) and not val:
+        raise _Malformed("a path list is empty")
 
 
 def _collect_paths(obj, out, strict=True):
@@ -315,8 +347,8 @@ def _unquote(word):
 
 
 def _cut_start(seg, i):
-    """Start of the redirect operator at seg[i] == ">", including a leading & or fd number."""
-    if i > 0 and seg[i - 1] == "&":
+    """Start of the redirect operator at seg[i], including a leading &, < (for <>) or fd number."""
+    if i > 0 and seg[i - 1] in "&<":
         return i - 1
     t = i
     while t > 0 and seg[t - 1].isdigit():
@@ -324,11 +356,38 @@ def _cut_start(seg, i):
     return t if t < i and (t == 0 or seg[t - 1] in " \t") else i
 
 
-def _scan_redirects(seg):
-    """Find > >> >| &> redirects anywhere outside quotes.
+def _word_end(seg, k):
+    """Index just past the shell word starting at seg[k]."""
+    n, q = len(seg), None
+    while k < n:
+        ch = seg[k]
+        if q:
+            if ch == "\\" and q == '"' and k + 1 < n:
+                k += 2
+                continue
+            if ch == q:
+                q = None
+            k += 1
+            continue
+        if ch == "\\":
+            k += 2
+            continue
+        if ch in "'\"":
+            q = ch
+            k += 1
+            continue
+        if ch in " \t<>":
+            break
+        k += 1
+    return k
 
-    Return (targets, stripped): the target words, and the segment with every redirect removed, so
-    that `git push>log` reads as `git push`. Fd duplications such as 2>&1 have no target.
+
+def _scan_redirects(seg):
+    """Find > >> >| &> <> redirects anywhere outside quotes, and strip < << <<< input redirects.
+
+    Return (targets, stripped): the write target words, and the segment with every redirect
+    removed, so that `git push>log` and `git push<in` read as `git push`. Fd duplications such as
+    2>&1 have no target.
     """
     out, cuts, i, n, quote = [], [], 0, len(seg), None
     while i < n:
@@ -348,6 +407,25 @@ def _scan_redirects(seg):
             quote = c
             i += 1
             continue
+        if c == "<":
+            j = i + 1
+            while j < n and seg[j] == "<" and j - i < 3:
+                j += 1
+            if j < n and seg[j] == ">":
+                i = j
+                continue
+            if j < n and seg[j] == "&":
+                m = re.match(r"\d+-?|-", seg[j + 1:])
+                end = j + 1 + (m.end() if m else 0)
+                cuts.append((_cut_start(seg, i), end))
+                i = end
+                continue
+            while j < n and seg[j] in " \t":
+                j += 1
+            k = _word_end(seg, j)
+            cuts.append((_cut_start(seg, i), k))
+            i = max(k, i + 1)
+            continue
         if c != ">":
             i += 1
             continue
@@ -363,27 +441,7 @@ def _scan_redirects(seg):
             j += 1
         while j < n and seg[j] in " \t":
             j += 1
-        k, q = j, None
-        while k < n:
-            ch = seg[k]
-            if q:
-                if ch == "\\" and q == '"' and k + 1 < n:
-                    k += 2
-                    continue
-                if ch == q:
-                    q = None
-                k += 1
-                continue
-            if ch == "\\":
-                k += 2
-                continue
-            if ch in "'\"":
-                q = ch
-                k += 1
-                continue
-            if ch in " \t<>":
-                break
-            k += 1
+        k = _word_end(seg, j)
         target = _unquote(seg[j:k])
         if target:
             out.append(target)
@@ -476,7 +534,7 @@ def _check_git(args, ctx, st, prefix=()):
         gbase = st.base
         for d in dirs:
             gbase = _join_dir(gbase, d, ctx)
-        if gbase is None:
+        if gbase is None or st.ambiguous:
             return _deny("branch switch", "the directory for git %s is not known, so it is denied." % sub)
         if dirs or st.changed:
             branch = repo.read_branch(repo.find_repo(gbase, ctx.root))
@@ -529,8 +587,13 @@ def _apply_cd(toks, st, ctx):
     st.changed = True
     if not args:
         st.base = os.path.realpath(ctx.home) if ctx.home else None
+        st.ambiguous = False
+        return
+    if st.ambiguous and not os.path.isabs(_expand(args[0], ctx.home)):
+        st.base = None
         return
     st.base = _join_dir(st.base, args[0], ctx)
+    st.ambiguous = False
 
 
 def _analyze_segment(seg, ctx, st, depth):
@@ -608,6 +671,16 @@ def _analyze_shell(cmd, ctx, st, depth=0):
             next_op = items[idx + 1][1] if idx + 1 < len(items) and items[idx + 1][0] == "op" else None
             if prev_op == "|" or next_op in ("|", "&"):
                 st.base, st.changed = None, True
+            elif prev_op in ("&&", "||"):
+                # The cd may not run, so either directory is possible afterwards.
+                before = st.base
+                _apply_cd(toks, st, ctx)
+                if st.base != before:
+                    if before is not None and st.base is not None and _inside_root(before, ctx) \
+                            and _inside_root(st.base, ctx):
+                        st.ambiguous = True
+                    else:
+                        st.base = None
             else:
                 _apply_cd(toks, st, ctx)
     return None
@@ -679,6 +752,8 @@ def _tool_paths(name, tool_input, is_write, is_pathy):
                 paths.extend(_patch_paths(tool_input[key]))
         if name in WRITE_TOOLS and not paths:
             raise _Malformed("the write names no file")
+    if name in NEEDS_PATH and not paths:
+        raise _Malformed("the read names no file")
     if any(not p.strip() for p in paths):
         raise _Malformed("a path is empty")
     return paths
@@ -693,8 +768,8 @@ def _decide(event, root, home, current_branch):
     is_pathy = is_write or name in READ_TOOLS
 
     cmd = _command_of(tool_input)
-    if is_shell_name and cmd is None:
-        raise _Malformed("the shell command is missing")
+    if is_shell_name and (cmd is None or not cmd.strip()):
+        raise _Malformed("the shell command is missing or empty")
     if cmd is not None:
         if _signin_hit(cmd, ctx):
             return False, _signin_reason()
