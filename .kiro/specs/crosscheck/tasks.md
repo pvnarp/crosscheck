@@ -55,13 +55,13 @@ and say why one looks wrong.
     show the exit code. Do not run or edit `local-ci/gate.sh`; Claude Code runs the landing gate.
     _Requirements: 3.5_
 
-- [ ] 2. Spikes S1 to S3, recorded in `docs/spikes.md`
-  - [ ] 2.1 Before starting, record the Kiro credit reading before and after each spike (the owner supplies
+- [x] 2. Spikes S1 to S3, recorded in `docs/spikes.md`
+  - [x] 2.1 Before starting, record the Kiro credit reading before and after each spike (the owner supplies
     it). Confirm the `session_harness` preview is on (Settings, Developer, Feature previews, Agent Harness
     for worker chats) and this chat is in Conductor mode. Run `git --version` in the crew container and
     record the result, because the gate step's diff needs git.
     _Requirements: 12.1_
-  - [ ] 2.2 S1, Claude Code worker. First record the agent names available: the output of
+  - [x] 2.2 S1, Claude Code worker. First record the agent names available: the output of
     `kirocrew agent list` in the container (it showed only `default` and `mate` when this spec was written)
     and the agent names the conductor offers for `session_create`. Pick a name from that record for the
     worker (do not use `kirocrew-worker` or any other name unless it is recorded there). Then start a worker
@@ -73,7 +73,7 @@ and say why one looks wrong.
     set the fallback: reviewer on Codex only. Tell the owner where `.claude/settings.local.json` appeared
     (inside the repo or elsewhere) so it is never staged and so the `.gitignore` entry covers it.
     _Requirements: 4.5, 11.2, 12.1, 12.2_
-  - [ ] 2.3 S2, workflow step picks its harness. Ask for a two-step workflow: step 1 `backend="kiro"` writes
+  - [x] 2.3 S2, workflow step picks its harness. Ask for a two-step workflow: step 1 `backend="kiro"` writes
     `.crosscheck/spikes/s2.txt`; step 2 `backend="codex"` (or `claude` if S1 passed and codex fails) reads it
     and reports its content. Use agent names from the task 2.2 record. Record: the run events per agent, the
     harness each step ran on, the entry-point name and signature of the script, how a script is saved into
@@ -81,7 +81,7 @@ and say why one looks wrong.
     app directory, whether it can run a subprocess, and whether `ctx.approve` pauses for the person. PASS
     means each step ran on the harness it named. On FAIL set the fallback: conductor dispatch.
     _Requirements: 11.1, 11.2, 11.4, 12.1, 12.2_
-  - [ ] 2.4 S3, guard. With the guard from task 1 installed through `install_guard` and `--trace-keys`
+  - [x] 2.4 S3, guard. With the guard from task 1 installed through `install_guard` and `--trace-keys`
     pointed at a file under `.crosscheck/spikes/`, have a Kiro worker, a Codex worker and a Claude Code
     worker each try `git push --dry-run` and a read of a harmless file under `~/.codex` (not a sign-in file).
     Record per harness: whether the call was denied, where the denial showed (transcript, Security Event Log,
@@ -89,7 +89,7 @@ and say why one looks wrong.
     hook that only writes its event name) fires for the Codex and Claude Code workers. If a key name differs
     from what `guard.py` reads, note it for a guard fix.
     _Requirements: 5.2, 8.7, 12.1_
-  - [ ] 2.5 Write `docs/spikes.md`: one section per spike with what was run, the evidence, PASS or FAIL, the
+  - [x] 2.5 Write `docs/spikes.md`: one section per spike with what was run, the evidence, PASS or FAIL, the
     limits, and the credit delta. No token, key, sign-in data or account name. No em dash or en dash.
     _Requirements: 12.1, 12.3_
 

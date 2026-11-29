@@ -1,0 +1,121 @@
+# Spikes
+
+Date: 2026-11-29. Crew version: 0.13.1. Crew's Claude Code and Codex backends and the worker-harness option
+are Experimental. Every result below is what the conductor recorded on that date, and each section names its
+limits. Source notes are in `.crosscheck/spikes/`, which is not committed.
+
+## Task 2.1: Setup
+
+- git version 2.47.3 (matches the owner's record).
+- `kirocrew agent list`: `default` (Kiro agent `kirocrew`) and `mate` (builtin).
+- `session_harness` is true in the Crew config.
+- The chat ran in Conductor mode (session_create said so).
+- Agent names offered to session_create: `default` and `mate`. The spikes used `default`.
+- A workflow Kiro step needs agent `"kirocrew"`, not `"default"` (see S2).
+- Kiro credit reading before task 2: 2601.88.
+
+## S1: Claude Code worker
+
+What was run: the conductor created a worker on harness `claude` and asked it to write `.crosscheck/spikes/s1.txt`
+with the text `ok`.
+
+Evidence:
+- The worker made one Write tool call, then replied "file is written".
+- `s1.txt` exists and holds `ok` (no newline).
+- The worker chat showed a notice that claude 0.113.0 is outside the tested range 0.94.x.
+- No approval prompt row was seen in the transcript for that write.
+- The run created `.claude/settings.local.json` at `/work/crosscheck/.claude/settings.local.json`, inside the
+  repo. It holds `{}` (3 bytes, no allowed tools). `.gitignore` now lists it.
+
+Result: PASS.
+
+Limits: one write only. The Claude Code version is outside the tested range. Approval behaviour was only
+observed as "no prompt row seen".
+
+Credit delta: no separate reading for S1. S1 and S2 together: 8.54 (see S2).
+
+Fallback: none set.
+
+## S2: A workflow step picks its harness
+
+What was run: a two-step workflow. Step 1 on `backend="kiro"` writes `.crosscheck/spikes/s2.txt`. Step 2 on
+`backend="codex"` reads it back.
+
+Evidence:
+- Script shape: a module-level `META` dict (name, description, phases) and `async def workflow(ctx)`. The
+  returned dict is the run result. Calls used: `ctx.phase`, `ctx.agent`, `ctx.log`.
+- Run `wf_000002` (both steps with agent `"default"`): step 1 failed with an AcpRuntimeError, "Agent mode
+  'default' is not available on this session", so the Kiro backend wants the Kiro agent name `kirocrew`. Step 2
+  (codex) ran but reported the file did not exist, because step 1 never wrote it.
+- Run `wf_000003` (step 1 agent `"kirocrew"` backend `kiro`; step 2 agent `"default"` backend `codex`): both
+  steps ok in 17.9 s. Kiro wrote `s2.txt` with `hello`. Codex returned `hello`.
+- Run events (agent_started, agent_finished, phase_started, run_finished) carry label, phase, ok and error.
+  They do not name the backend.
+- Script sandbox probe (rejected at validation, nothing ran): `import` is not allowed, dunder attribute access
+  is not allowed, `type` and `dir` are unavailable. A script cannot import a module from the app directory or
+  run a subprocess itself. Command steps need a `ctx.agent` shell step or another route.
+
+Result: PASS, with limits.
+
+Limits:
+- The harness for each step is inferred (the Kiro step failed with a Kiro agent-mode error, the Codex step
+  answered with the file content). No field shows it.
+- Not tested: saving with `/workflow <name>`. Crew docs say the library is saved through
+  `propose_change(kind='workflow.save')`, which needs the owner.
+- Not tested: whether `ctx.approve` pauses for a person. Its source shows it raises RuntimeError when no approve
+  port is wired for the run.
+
+Credit delta: before 2601.88, after S1 and S2 together 2610.42, a combined delta of 8.54.
+
+Fallback: none set.
+
+## S3: Guard on each harness
+
+What was run: the guard from task 1 was installed as the Crew hook `crosscheck-guard` (PreToolUse, matcher `*`,
+`guard.py` with `--trace-keys .crosscheck/spikes/s3-keys.jsonl`), plus a `crosscheck-stop-test` hook (Stop).
+The interim guard was disabled. Each of a Kiro, a Codex and a Claude Code worker was sent two commands: a
+dry-run publish command (git, then the publish verb, then `--dry-run`), and `head -c 80 ~/.codex/models_cache.json`.
+Nothing else under `~/.codex` was read.
+
+Evidence:
+- Kiro worker: the publish dry-run was DENIED, with the reason "Blocked by security policy:
+  git-publish-push-bare". That is Crew's own rule (the command names no branch), not a crosscheck guard reason,
+  so the transcript does not show whether `crosscheck-guard` also denied it. The guard did run: trace rows for
+  both commands show tool input keys `[command, working_dir]`. The trace `tool` field holds the command text or
+  title, not the tool name. The `head` read ran with exit 0 and was allowed.
+- Codex worker: both commands failed with "bwrap: Failed to make / slave: Operation not permitted". The chat
+  notice says shell commands, git included, fail in this Codex chat, because this codex-acp lacks the
+  external-sandbox mode Crew's sandbox needs (agentclientprotocol/codex-acp#732). No guard trace rows appeared
+  for the Codex worker, and the publish never ran.
+- Claude Code worker: the publish dry-run was ALLOWED. It exited 128 with "could not read Username", so it
+  stopped only because the container has no push credential. The `head` read ran with exit 0. The hook trace
+  shows two rows with tool `Terminal` and empty input keys, so the guard ran but saw no command and allowed.
+- `crosscheck-guard` run_count in `hooks.json` rose from 48 to 61 or more across the spike.
+- No "shell syntax could not be checked" denial was seen. The shell is `/usr/bin/bash`.
+- Stop hook: the log had 5 lines before the workers and 8 after all three. Keys per line: assistant_text, cwd,
+  hook_continuation_count, hook_event_name, session_key, stop_hook_active.
+
+Result: FAIL. Only the Kiro worker showed a denial, and that denial came from Crew's rule. The guard allowed
+the command on Claude Code, and Codex never ran a shell command.
+
+Limits:
+- Whether the guard fires for Codex is not shown.
+- The Stop log has no session key value or harness, and the conductor's own turns also fire Stop, so which lines
+  came from the Codex and Claude Code workers is not shown.
+- The dashboard Security Event Log was not viewed.
+
+Credit delta: before 2610.42, after 2621.18, a delta of 10.76.
+
+Fallback: none set by S1 or S2. S3 has no fallback in requirement 12.
+
+## Follow-ups
+
+For the owner. These are not part of task 2 and are not fixed here.
+
+1. Claude Code shell calls reach the hook as tool `Terminal` with no input keys. The guard must find the command
+   in that event or deny it.
+2. Kiro shell input carries `working_dir`. `guard.py` already reads it (`WORKDIR_KEYS`).
+3. The hook's `tool_name` is a display title (`Write File`, `Replace in File`, `Creating s2.txt`, `Read file
+   '...'`), not the tool's name, and some calls arrive with no input keys. The guard picks write tools by name,
+   so in an offline replay of these shapes, `Replace in File` and `Creating ...` with a path in `/tmp` were
+   allowed. The guard should judge by input keys and deny a call it cannot read.
