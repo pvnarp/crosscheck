@@ -35,6 +35,14 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SAFE_REDIRECT_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
 CLUSTER_RE = re.compile(r"^-[A-Za-z]+$")
 GLOB_CHARS = "*?["
+# Short options whose value may be attached (git log -Sfoo): letters after them are the value, not flags.
+VALUE_SHORT = "SGLOe"
+ALT_REPO_OPTS = ("--git-dir", "--work-tree")
+ALT_REPO_ENV = ("GIT_DIR=", "GIT_WORK_TREE=")
+WORKDIR_KEYS = ("workdir", "cwd", "working_directory", "working_dir")
+PATCH_KEYS = ("patch", "input", "diff")
+PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
+MAX_DEPTH = 5
 
 
 class _Malformed(Exception):
@@ -144,7 +152,7 @@ def _outside_reason(path):
     return _deny("write outside repo", "%s is outside the repo. Write only under the repo root." % path)
 
 
-def _add_path_value(val, out):
+def _add_path_value(val, out, strict):
     if isinstance(val, str):
         out.append(val)
     elif isinstance(val, list):
@@ -152,43 +160,100 @@ def _add_path_value(val, out):
             if isinstance(item, str):
                 out.append(item)
             elif isinstance(item, dict):
-                _collect_paths(item, out)
-            else:
+                _collect_paths(item, out, strict)
+            elif strict:
                 raise _Malformed("a path value is not a string")
     elif isinstance(val, dict):
-        _collect_paths(val, out)
-    else:
+        _collect_paths(val, out, strict)
+    elif strict:
         raise _Malformed("a path value is not a string or list of strings")
 
 
-def _collect_paths(obj, out):
+def _collect_paths(obj, out, strict=True):
+    """Collect path values. strict raises on a path key holding something other than strings."""
     if isinstance(obj, dict):
         for key, val in obj.items():
             k = str(key).lower()
             if k in CONTENT_KEYS:
                 continue
             if k in PATH_KEYS:
-                _add_path_value(val, out)
+                _add_path_value(val, out, strict)
             elif isinstance(val, (dict, list)):
-                _collect_paths(val, out)
+                _collect_paths(val, out, strict)
     elif isinstance(obj, list):
         for item in obj:
             if isinstance(item, (dict, list)):
-                _collect_paths(item, out)
+                _collect_paths(item, out, strict)
+
+
+def _patch_paths(text):
+    """Destinations named by apply_patch headers. File content lines are not read."""
+    return [p.strip() for p in PATCH_HEADER_RE.findall(text)]
 
 
 # ---------------------------------------------------------------- shell
 
-def _split_segments(cmd):
-    """Split on && || ; | newline & ( ) and backtick, outside quotes."""
-    segs, cur, quote, i, n = [], [], None, 0, len(cmd)
+def _quoted_sub_end(cmd, i):
+    """cmd[i:] starts after "$(" inside double quotes. Return the index of the matching ")"."""
+    depth, quote, n = 1, None, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif quote == '"':
+            if c == '"':
+                quote = None
+            elif c == "$" and i + 1 < n and cmd[i + 1] == "(":
+                depth += 1
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _split_items(cmd):
+    """Split a command into ("seg", text), ("op", op) and ("sub", text) items, outside quotes.
+
+    Ops are ; newline && || | & ( ) and backtick; "$(" is reported as "(". A command substitution
+    inside double quotes is reported as a "sub" item, since the shell still runs it.
+    """
+    items, cur, quote, i, n = [], [], None, 0, len(cmd)
+
+    def flush():
+        if "".join(cur).strip():
+            items.append(("seg", "".join(cur)))
+        del cur[:]
+
     while i < n:
         c = cmd[i]
         if quote:
             cur.append(c)
-            if c == "\\" and quote == '"' and i + 1 < n:
+            if quote == '"' and c == "\\" and i + 1 < n:
                 cur.append(cmd[i + 1])
                 i += 2
+                continue
+            if quote == '"' and c == "$" and i + 1 < n and cmd[i + 1] == "(":
+                end = _quoted_sub_end(cmd, i + 2)
+                items.append(("sub", cmd[i + 2:end]))
+                cur.append(cmd[i + 1:end + 1])
+                i = end + 1
+                continue
+            if quote == '"' and c == "`":
+                end = cmd.find("`", i + 1)
+                end = n if end < 0 else end
+                items.append(("sub", cmd[i + 1:end]))
+                cur.append(cmd[i + 1:end + 1])
+                i = end + 1
                 continue
             if c == quote:
                 quote = None
@@ -212,15 +277,26 @@ def _split_segments(cmd):
             cur.append(c)
             i += 1
             continue
+        two = cmd[i:i + 2]
+        if two in ("&&", "||"):
+            flush()
+            items.append(("op", two))
+            i += 2
+            continue
+        if two == "$(":
+            flush()
+            items.append(("op", "("))
+            i += 2
+            continue
         if c in ";\n|&`()":
-            segs.append("".join(cur))
-            cur = []
+            flush()
+            items.append(("op", c))
             i += 1
             continue
         cur.append(c)
         i += 1
-    segs.append("".join(cur))
-    return [s for s in segs if s.strip()]
+    flush()
+    return items
 
 
 def _tokens(seg):
@@ -238,9 +314,23 @@ def _unquote(word):
     return parts[0] if parts else ""
 
 
-def _redirect_targets(seg):
-    """Targets of > >> >| &> found anywhere outside quotes. Fd duplications such as 2>&1 are skipped."""
-    out, i, n, quote = [], 0, len(seg), None
+def _cut_start(seg, i):
+    """Start of the redirect operator at seg[i] == ">", including a leading & or fd number."""
+    if i > 0 and seg[i - 1] == "&":
+        return i - 1
+    t = i
+    while t > 0 and seg[t - 1].isdigit():
+        t -= 1
+    return t if t < i and (t == 0 or seg[t - 1] in " \t") else i
+
+
+def _scan_redirects(seg):
+    """Find > >> >| &> redirects anywhere outside quotes.
+
+    Return (targets, stripped): the target words, and the segment with every redirect removed, so
+    that `git push>log` reads as `git push`. Fd duplications such as 2>&1 have no target.
+    """
+    out, cuts, i, n, quote = [], [], 0, len(seg), None
     while i < n:
         c = seg[i]
         if quote:
@@ -267,6 +357,7 @@ def _redirect_targets(seg):
         if j < n and seg[j] == "&":
             m = re.match(r"\d+-?|-", seg[j + 1:])
             if m:
+                cuts.append((_cut_start(seg, i), j + 1 + m.end()))
                 i = j + 1 + m.end()
                 continue
             j += 1
@@ -296,8 +387,15 @@ def _redirect_targets(seg):
         target = _unquote(seg[j:k])
         if target:
             out.append(target)
+        cuts.append((_cut_start(seg, i), k))
         i = max(k, i + 1)
-    return out
+    stripped, last = [], 0
+    for a, b in cuts:
+        stripped.append(seg[last:a])
+        stripped.append(" ")
+        last = max(last, b)
+    stripped.append(seg[last:])
+    return out, "".join(stripped)
 
 
 def _is_short_cluster_with(arg, letters):
@@ -305,7 +403,15 @@ def _is_short_cluster_with(arg, letters):
 
 
 def _is_short_f(arg):
-    return _is_short_cluster_with(arg, "f")
+    """True for a short-option cluster holding -f, ignoring letters after a value option (-Sfoo)."""
+    if not CLUSTER_RE.match(arg):
+        return False
+    for ch in arg[1:]:
+        if ch == "f":
+            return True
+        if ch in VALUE_SHORT:
+            return False
+    return False
 
 
 def _force_flag(sub, args):
@@ -334,10 +440,13 @@ def _join_dir(base, target, ctx):
     return os.path.realpath(os.path.join(base, e))
 
 
-def _check_git(args, ctx, st):
+def _check_git(args, ctx, st, prefix=()):
     dirs, i = [], 0
+    alt_repo = any(t.startswith(ALT_REPO_ENV) for t in prefix)
     while i < len(args):
         a = args[i]
+        if a in ALT_REPO_OPTS or a.startswith(tuple(o + "=" for o in ALT_REPO_OPTS)):
+            alt_repo = True
         if a in GIT_OPTS_WITH_ARG:
             if a == "-C" and i + 1 < len(args):
                 dirs.append(args[i + 1])
@@ -362,6 +471,8 @@ def _check_git(args, ctx, st):
             if a in ("--delete", "--move", "--copy", "--force") or _is_short_cluster_with(a, "dDmMcCf"):
                 return _deny("git write", "git branch %s changes branches and is not allowed." % a)
     if sub in ("checkout", "switch"):
+        if alt_repo:
+            return _deny("branch switch", "git %s with --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE is not allowed." % sub)
         gbase = st.base
         for d in dirs:
             gbase = _join_dir(gbase, d, ctx)
@@ -422,48 +533,83 @@ def _apply_cd(toks, st, ctx):
     st.base = _join_dir(st.base, args[0], ctx)
 
 
-def _analyze_shell(cmd, ctx, st, depth=0):
-    if depth > 5:
+def _analyze_segment(seg, ctx, st, depth):
+    raw = _tokens(seg)
+    if not raw:
         return None
-    for seg in _split_segments(cmd):
-        toks = _tokens(seg)
-        if not toks:
-            continue
-        for idx, t in enumerate(toks):
-            if os.path.basename(t) in SHELLS:
-                for j in range(idx + 1, len(toks) - 1):
-                    if toks[j] == "-c" or (CLUSTER_RE.match(toks[j]) and toks[j].endswith("c")):
-                        reason = _analyze_shell(toks[j + 1], ctx, st.copy(), depth + 1)
-                        if reason:
-                            return reason
-                        break
-            elif t == "eval" and idx + 1 < len(toks):
-                reason = _analyze_shell(" ".join(toks[idx + 1:]), ctx, st.copy(), depth + 1)
-                if reason:
-                    return reason
-        for t in toks:
-            if _signin_token(t, st, ctx):
-                return _signin_reason()
-        git_idx = next((k for k, t in enumerate(toks) if os.path.basename(t) == "git"), None)
-        if git_idx is not None:
-            reason = _check_git(toks[git_idx + 1:], ctx, st)
-            if reason:
-                return reason
-        for target in _redirect_targets(seg):
-            reason = _check_write_target(target, st, ctx)
-            if reason:
-                return reason
-        for k, t in enumerate(toks):
-            if os.path.basename(t) == "tee":
-                for a in toks[k + 1:]:
-                    if a.startswith("-") or ">" in a or "<" in a:
-                        continue
-                    reason = _check_write_target(a, st, ctx)
+    targets, stripped = _scan_redirects(seg)
+    toks = _tokens(stripped) or raw
+    for idx, t in enumerate(toks):
+        if os.path.basename(t) in SHELLS:
+            for j in range(idx + 1, len(toks) - 1):
+                if toks[j] == "-c" or (CLUSTER_RE.match(toks[j]) and toks[j].endswith("c")):
+                    reason = _analyze_shell(toks[j + 1], ctx, st.copy(), depth + 1)
                     if reason:
                         return reason
-                break
-        if toks[0] in ("cd", "pushd", "popd"):
-            _apply_cd(toks, st, ctx)
+                    break
+        elif t == "eval" and idx + 1 < len(toks):
+            reason = _analyze_shell(" ".join(toks[idx + 1:]), ctx, st.copy(), depth + 1)
+            if reason:
+                return reason
+    for t in raw:
+        if _signin_token(t, st, ctx):
+            return _signin_reason()
+    git_idx = next((k for k, t in enumerate(toks) if os.path.basename(t) == "git"), None)
+    if git_idx is not None:
+        reason = _check_git(toks[git_idx + 1:], ctx, st, toks[:git_idx])
+        if reason:
+            return reason
+    for target in targets:
+        reason = _check_write_target(target, st, ctx)
+        if reason:
+            return reason
+    for k, t in enumerate(toks):
+        if os.path.basename(t) == "tee":
+            for a in toks[k + 1:]:
+                if a.startswith("-") or ">" in a or "<" in a:
+                    continue
+                reason = _check_write_target(a, st, ctx)
+                if reason:
+                    return reason
+            break
+    return None
+
+
+def _analyze_shell(cmd, ctx, st, depth=0):
+    """Walk one shell command. ( ), $( ) and backticks run in a subshell, so a cd inside them
+    does not carry over. A cd in a pipeline or in the background leaves the directory unknown."""
+    if depth > MAX_DEPTH:
+        return _deny("nesting", "the command nests shells more than %d deep, so it cannot be checked." % MAX_DEPTH)
+    items = _split_items(cmd)
+    stack, in_backtick = [], False
+    for idx, (kind, val) in enumerate(items):
+        if kind == "op":
+            if val == "(" or (val == "`" and not in_backtick):
+                stack.append(st)
+                st = st.copy()
+                in_backtick = in_backtick or val == "`"
+            elif val == ")" or val == "`":
+                if val == "`":
+                    in_backtick = False
+                if stack:
+                    st = stack.pop()
+            continue
+        if kind == "sub":
+            reason = _analyze_shell(val, ctx, st.copy(), depth + 1)
+            if reason:
+                return reason
+            continue
+        reason = _analyze_segment(val, ctx, st, depth)
+        if reason:
+            return reason
+        toks = _tokens(val)
+        if toks and toks[0] in ("cd", "pushd", "popd"):
+            prev_op = items[idx - 1][1] if idx > 0 and items[idx - 1][0] == "op" else None
+            next_op = items[idx + 1][1] if idx + 1 < len(items) and items[idx + 1][0] == "op" else None
+            if prev_op == "|" or next_op in ("|", "&"):
+                st.base, st.changed = None, True
+            else:
+                _apply_cd(toks, st, ctx)
     return None
 
 
@@ -498,6 +644,46 @@ def _command_of(tool_input):
     return None
 
 
+def _start_state(tool_input, ctx):
+    """Shell state at the start of a command: the event cwd, or the tool's own workdir key."""
+    st = _State(ctx.base)
+    if isinstance(tool_input, dict):
+        for key in WORKDIR_KEYS:
+            if key in tool_input:
+                val = tool_input[key]
+                if not isinstance(val, str) or not val.strip():
+                    raise _Malformed("the %s value is not a usable path" % key)
+                st.base, st.changed = _join_dir(st.base, val, ctx), True
+                break
+    return st
+
+
+def _tool_paths(name, tool_input, is_write, is_pathy):
+    """Paths the tool names. Strict for read and write tools, lenient for any other tool."""
+    paths = []
+    if not is_pathy:
+        if isinstance(tool_input, dict):
+            _collect_paths(tool_input, paths, strict=False)
+        return [p for p in paths if p.strip()]
+    if isinstance(tool_input, str) and is_write:
+        paths = _patch_paths(tool_input)
+        if not paths:
+            raise _Malformed("the patch names no file")
+        return paths
+    if not isinstance(tool_input, dict):
+        raise _Malformed("the tool input is missing")
+    _collect_paths(tool_input, paths)
+    if is_write:
+        for key in PATCH_KEYS:
+            if isinstance(tool_input.get(key), str):
+                paths.extend(_patch_paths(tool_input[key]))
+        if name in WRITE_TOOLS and not paths:
+            raise _Malformed("the write names no file")
+    if any(not p.strip() for p in paths):
+        raise _Malformed("a path is empty")
+    return paths
+
+
 def _decide(event, root, home, current_branch):
     name = _tool_name(event)
     tool_input = _tool_input(event)
@@ -506,34 +692,22 @@ def _decide(event, root, home, current_branch):
     is_write = name in WRITE_TOOLS or any(w in name for w in WRITE_WORDS)
     is_pathy = is_write or name in READ_TOOLS
 
-    cmd = None
-    if is_shell_name:
-        cmd = _command_of(tool_input)
-        if cmd is None:
-            raise _Malformed("the shell command is missing")
-    elif isinstance(tool_input, dict):
-        try:
-            cmd = _command_of(tool_input)
-        except _Malformed:
-            cmd = None
+    cmd = _command_of(tool_input)
+    if is_shell_name and cmd is None:
+        raise _Malformed("the shell command is missing")
     if cmd is not None:
         if _signin_hit(cmd, ctx):
             return False, _signin_reason()
-        reason = _analyze_shell(cmd, ctx, _State(ctx.base))
+        reason = _analyze_shell(cmd, ctx, _start_state(tool_input, ctx))
         if reason:
             return False, reason
 
-    if is_pathy:
-        if not isinstance(tool_input, dict):
-            raise _Malformed("the tool input is missing")
-        paths = []
-        _collect_paths(tool_input, paths)
-        for p in paths:
-            resolved = _resolve(p, ctx.base, ctx)
-            if _signin_hit(p, ctx) or _signin_hit(resolved, ctx) or _signin_token(p, _State(ctx.base), ctx):
-                return False, _signin_reason()
-            if is_write and not _inside_root(resolved, ctx):
-                return False, _outside_reason(p)
+    for p in _tool_paths(name, tool_input, is_write, is_pathy):
+        resolved = _resolve(p, ctx.base, ctx)
+        if _signin_hit(p, ctx) or _signin_hit(resolved, ctx) or _signin_token(p, _State(ctx.base), ctx):
+            return False, _signin_reason()
+        if is_write and not _inside_root(resolved, ctx):
+            return False, _outside_reason(p)
     return True, ""
 
 

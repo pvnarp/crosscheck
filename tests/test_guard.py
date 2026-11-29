@@ -464,5 +464,147 @@ class ReviewFixTest(Base):
         self.allow({"tool_name": "mcp_thing", "tool_input": {"query": "x"}})
 
 
+class ReviewRound2Test(Base):
+    """Codex review round 2 on e2fbff7, plus the nesting depth fail-open."""
+
+    def out(self, name="o.txt"):
+        return os.path.join(self.tmp, "elsewhere", name)
+
+    def ev(self, cmd, cwd=None):
+        event = sh(cmd)
+        event["cwd"] = cwd or self.root
+        return event
+
+    def git_repo(self, path, branch):
+        os.makedirs(os.path.join(path, ".git"))
+        with open(os.path.join(path, ".git", "HEAD"), "w") as fh:
+            fh.write("ref: refs/heads/%s\n" % branch)
+
+    # R2.1
+    def test_redirect_attached_to_git_word(self):
+        for c in ["git push>push.log", "git push>>push.log", "git push 2>err.log", "git push>/dev/null",
+                  "git reset>r.log --hard"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("git status>st.log"))
+        self.allow(self.ev("git log --oneline>log.txt 2>&1"))
+
+    # R2.2
+    def test_short_value_options_not_force(self):
+        for c in ["git log -Sfoo", "git log -1 -Sfoo --format=%h", "git log -Gfix", "git log -Sf",
+                  "git log -L1,5:f.py"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+        for c in ["git log -f", "git log -nf", "git log -qf"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+
+    # R2.3
+    def test_git_dir_and_work_tree_checkout_denied(self):
+        self.git_repo(os.path.join(self.root, "inner"), "feature")
+        for c in ["git --git-dir=inner/.git --work-tree=inner checkout main", "git --git-dir inner/.git checkout main",
+                  "git --work-tree=inner switch main", "GIT_DIR=inner/.git git checkout main",
+                  "GIT_WORK_TREE=inner git switch main", "env GIT_DIR=inner/.git git checkout main"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c), branch="main")
+        self.allow(self.ev("git checkout main"), branch="main")
+        self.allow(self.ev("git --git-dir=inner/.git log --oneline"), branch="main")
+
+    # R2.4
+    def test_tee_target_with_attached_redirect(self):
+        for c in ["tee %s>/dev/null" % self.out(), "echo x | tee %s>/dev/null" % self.out(),
+                  "echo x | tee -a %s 2>/dev/null" % self.out()]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("echo x | tee inside.txt>/dev/null"))
+
+    # R2.5
+    def test_subshell_cd_does_not_leak(self):
+        os.makedirs(os.path.join(self.tmp, "elsewhere"))
+        t = self.tmp
+        for c in ["cd %s && (cd %s && pwd); echo done > report.txt" % (t, self.root),
+                  "cd %s && echo $(cd %s); echo done > report.txt" % (t, self.root),
+                  "cd %s && echo `cd %s`; echo done > report.txt" % (t, self.root)]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        # A cd in a pipeline runs in a subshell, so the parent directory is unknown afterwards.
+        self.deny(self.ev("cd %s | true; echo x > r.txt" % self.root, cwd=t))
+        self.allow(self.ev("(cd sub && echo x > a.txt); echo y > b.txt"))
+        self.allow(self.ev("cd sub && echo x > a.txt"))
+
+    # R2.6
+    def test_tool_input_workdir(self):
+        tool = "exec_command"
+        base = {"cwd": self.root}
+        self.deny(dict(base, tool_name=tool, tool_input={"cmd": "echo r > report.txt", "workdir": self.tmp}))
+        self.deny(dict(base, tool_name=tool, tool_input={"cmd": "echo r > report.txt", "cwd": self.tmp}))
+        self.deny(dict(base, tool_name=tool, tool_input={"cmd": "echo r > report.txt", "workdir": 42}))
+        self.allow(dict(base, tool_name=tool, tool_input={"cmd": "echo r > report.txt", "workdir": self.root}))
+        self.allow(dict(base, tool_name=tool, tool_input={"cmd": "echo r > report.txt", "workdir": "sub"}))
+
+    # R2.7
+    def test_any_tool_path_checked_for_sign_in(self):
+        for tool in ["read_file", "view", "open_file", "cat_tool"]:
+            for rel in SignInTest.PATHS:
+                with self.subTest(tool=tool, rel=rel):
+                    self.deny({"tool_name": tool, "tool_input": {"path": "~/" + rel}})
+                    self.deny({"tool_name": tool, "tool_input": {"file_path": os.path.join(self.home, rel)}})
+        self.allow({"tool_name": "read_file", "tool_input": {"path": os.path.join(self.root, "README.md")}})
+        self.allow({"tool_name": "read_file", "tool_input": {"path": "/etc/hostname"}})
+
+    # R2.8
+    def test_patch_headers_checked(self):
+        def patch(*lines):
+            return "*** Begin Patch\n" + "\n".join(lines) + "\n*** End Patch\n"
+        out = self.out()
+        inside = os.path.join(self.root, "x.txt")
+        for p in [patch("*** Add File: " + out, "+x"), patch("*** Update File: " + out, "@@", "-a", "+b"),
+                  patch("*** Delete File: " + out), patch("*** Update File: x.txt", "*** Move to: " + out),
+                  patch("*** Add File: x.txt", "+x", "*** Add File: " + out, "+y")]:
+            with self.subTest(p=p):
+                self.deny({"tool_name": "apply_patch", "tool_input": {"patch": p}, "cwd": self.root})
+                self.deny({"tool_name": "apply_patch", "tool_input": {"input": p}, "cwd": self.root})
+                self.deny({"tool_name": "apply_patch", "tool_input": p, "cwd": self.root})
+        ok = patch("*** Add File: " + inside, "+see ~/" + SignInTest.PATHS[1])
+        self.allow({"tool_name": "apply_patch", "tool_input": {"patch": ok}, "cwd": self.root})
+        self.allow({"tool_name": "apply_patch", "tool_input": ok, "cwd": self.root})
+        self.allow({"tool_name": "apply_patch", "tool_input": {"patch": patch("*** Add File: x.txt", "+x")},
+                    "cwd": self.root})
+        self.deny({"tool_name": "apply_patch", "tool_input": {"patch": "no headers here"}, "cwd": self.root})
+
+    # R2.9
+    def test_unusable_write_and_command_inputs(self):
+        for ev in [{"tool_name": "exec_command", "tool_input": {"cmd": 42}},
+                   {"tool_name": "exec_command", "tool_input": {"command": {"a": 1}}},
+                   {"tool_name": "Write", "tool_input": {}},
+                   {"tool_name": "Write", "tool_input": {"path": ""}},
+                   {"tool_name": "fs_write", "tool_input": {"command": "create", "path": "", "file_text": "x"}},
+                   {"tool_name": "delete_file", "tool_input": {}},
+                   {"tool_name": "Edit", "tool_input": {"old_string": "a", "new_string": "b"}}]:
+            with self.subTest(ev=ev):
+                self.deny(ev)
+        self.allow({"tool_name": "fs_write",
+                    "tool_input": {"command": "create", "path": os.path.join(self.root, "a.md"), "file_text": "x"}})
+
+    # Command substitution inside double quotes still runs.
+    def test_substitution_inside_double_quotes(self):
+        for c in ['echo "$(git commit -m x)"', 'echo "`git push`"', 'x="a $(git reset --hard) b"',
+                  'echo "$(echo "$(git push)")"', 'echo "$(cd %s && echo y > r.txt)"' % self.tmp]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        for c in ['echo "$(git status)"', "echo '$(git push)'", 'echo "git push"', 'echo "a)b"']:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+
+    # Nesting past the depth limit must deny, not allow.
+    def test_deep_nesting_denied(self):
+        import shlex
+        c = "git push"
+        for _ in range(8):
+            c = "bash -c " + shlex.quote(c)
+        self.deny(self.ev(c))
+        self.allow(self.ev("bash -c " + shlex.quote("bash -c " + shlex.quote("git status"))))
+
+
 if __name__ == "__main__":
     unittest.main()
