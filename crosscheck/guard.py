@@ -41,6 +41,8 @@ ALT_REPO_OPTS = ("--git-dir", "--work-tree")
 ALT_REPO_ENV = ("GIT_DIR=", "GIT_WORK_TREE=")
 WORKDIR_KEYS = ("workdir", "cwd", "working_directory", "working_dir")
 PATCH_KEYS = ("patch", "input", "diff")
+KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "!", "{", "}", "time"}
+PREFIX_WORDS = {"env", "sudo", "exec", "command", "nohup", "time"}
 HEREDOC_RE = re.compile(r"<<(-?)[ \t]*('[^']*'|\"[^\"]*\"|[^\s;|&<>()]+)")
 PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
 MAX_DEPTH = 5
@@ -267,6 +269,41 @@ def _quoted_sub_end(cmd, i):
     return n
 
 
+def _body_subs(body):
+    """Command substitutions in an unquoted heredoc body, which the shell expands."""
+    subs, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\":
+            i += 2
+            continue
+        if body.startswith("$(", i):
+            end = _quoted_sub_end(body, i + 2)
+            subs.append(body[i + 2:end])
+            i = end + 1
+            continue
+        if c == "`":
+            end = body.find("`", i + 1)
+            end = n if end < 0 else end
+            subs.append(body[i + 1:end])
+            i = end + 1
+            continue
+        i += 1
+    return subs
+
+
+def _command_words(line):
+    """The command word of each simple command on a line, skipping keywords and VAR=value."""
+    words = []
+    for piece in re.split(r"&&|\|\||[|;&()]", line):
+        ws = piece.split()
+        while ws and (ws[0] in KEYWORDS or ws[0] in PREFIX_WORDS or re.match(r"^\w+=", ws[0])):
+            ws.pop(0)
+        if ws:
+            words.append(os.path.basename(ws[0]))
+    return words
+
+
 def _split_items(cmd):
     """Split a command into ("seg", text), ("op", op) and ("sub", text) items, outside quotes.
 
@@ -328,18 +365,24 @@ def _split_items(cmd):
             while i < n and cmd[i] != "\n":
                 i += 1
             continue
-        if cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+        if cmd.startswith("<<<", i):
+            cur.append("<<<")
+            i += 3
+            continue
+        if cmd.startswith("<<", i):
             m = HEREDOC_RE.match(cmd, i)
             if m:
-                line = cmd[line_start:i]
-                is_code = bool(set(os.path.basename(w) for w in re.split(r"[\s|;&()]+", line)) & (SHELLS | {"eval"}))
-                heredocs.append((m.group(2).replace("'", "").replace('"', "").replace("\\", ""), bool(m.group(1)), is_code))
+                word = m.group(2)
+                is_code = bool(set(_command_words(cmd[line_start:i])) & (SHELLS | {"eval"}))
+                quoted = any(q in word for q in "'\"\\")
+                heredocs.append((word.replace("'", "").replace('"', "").replace("\\", ""), bool(m.group(1)),
+                                 is_code, quoted))
                 cur.append(m.group(0))
                 i = m.end()
                 continue
         if c == "\n":
             pos = i + 1
-            for delim, strip_tabs, is_code in heredocs:
+            for delim, strip_tabs, is_code, quoted in heredocs:
                 body = []
                 while pos < n:
                     nl = cmd.find("\n", pos)
@@ -351,11 +394,16 @@ def _split_items(cmd):
                     body.append(text)
                 if is_code:
                     items.append(("sub", "\n".join(body)))
+                elif not quoted:
+                    items.extend(("sub", sub) for sub in _body_subs("\n".join(body)))
             heredocs = []
             line_start = pos
-            continuing = items and items[-1][0] == "op" and items[-1][1] in ("&&", "||", "|") \
-                and not "".join(cur).strip()
-            if not continuing:
+            text = "".join(cur).split()
+            continuing = (items and items[-1][0] == "op" and items[-1][1] in ("&&", "||", "|") and not text) \
+                or (text and text[-1] == "{")
+            if continuing:
+                cur.append(" ")
+            else:
                 flush()
                 items.append(("op", "\n"))
             i = pos
@@ -379,6 +427,8 @@ def _split_items(cmd):
         cur.append(c)
         i += 1
     flush()
+    if items and items[-1][0] == "op" and items[-1][1] in ("&&", "||", "|"):
+        raise _Malformed("the command ends with %s and is incomplete" % items[-1][1])
     return items
 
 
@@ -494,8 +544,9 @@ def _scan_redirects(seg):
             j += 1
         k = _word_end(seg, j)
         target = _unquote(seg[j:k])
-        if target:
-            out.append(target)
+        if not target:
+            raise _Malformed("a redirect has no target")
+        out.append(target)
         cuts.append((_cut_start(seg, i), k))
         i = max(k, i + 1)
     stripped, last = [], 0
@@ -581,17 +632,19 @@ def _check_git(args, ctx, st, prefix=()):
     if sub in ("checkout", "switch"):
         if alt_repo:
             return _deny("branch switch", "git %s with --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE is not allowed." % sub)
-        gbase = st.base
-        for d in dirs:
-            gbase = _join_dir(gbase, d, ctx)
-        if gbase is None or st.alts:
-            return _deny("branch switch", "the directory for git %s is not known, so it is denied." % sub)
-        if dirs or st.changed:
-            branch = repo.read_branch(repo.find_repo(gbase, ctx.root))
-        else:
-            branch = ctx.branch
-        if branch is None:
-            return _deny("branch switch", "the current branch cannot be read, so git %s is denied." % sub)
+        branches = set()
+        for gbase in st.possible():
+            for d in dirs:
+                gbase = _join_dir(gbase, d, ctx)
+            if gbase is None:
+                return _deny("branch switch", "the directory for git %s is not known, so it is denied." % sub)
+            if dirs or st.changed:
+                branches.add(repo.read_branch(repo.find_repo(gbase, ctx.root)))
+            else:
+                branches.add(ctx.branch)
+        if None in branches or len(branches) != 1:
+            return _deny("branch switch", "the current branch cannot be read for certain, so git %s is denied." % sub)
+        branch = branches.pop()
         operands = []
         for a in rest:
             if a == "--":
@@ -630,8 +683,12 @@ def _check_write_target(target, st, ctx):
     return None
 
 
-def _apply_cd(toks, st, ctx, prev_op):
-    """Move every possible directory. A directory outside the repo becomes unknown."""
+def _apply_cd(toks, st, ctx, prev_op, certain=False):
+    """Move every possible directory. A directory outside the repo becomes unknown.
+
+    prev_op "||" means the cd may be skipped while later commands still run. certain means a
+    failed cd stops the shell (cd x || exit).
+    """
     old = st.possible()
     st.changed = True
     if toks[0] == "popd":
@@ -647,7 +704,9 @@ def _apply_cd(toks, st, ctx, prev_op):
         return d if d is not None and _inside_root(d, ctx) else None
 
     st.base, moved = move(st.base), {move(a) for a in st.alts}
-    if prev_op == "||":
+    if certain:
+        st.alts = moved
+    elif prev_op == "||":
         st.alts = moved | old
     else:
         st.chain |= old
@@ -727,13 +786,23 @@ def _analyze_shell(cmd, ctx, st, depth=0):
         if reason:
             return reason
         toks = _tokens(val)
+        keyword = None
+        while toks and toks[0] in KEYWORDS:
+            keyword = toks.pop(0)
         if toks and toks[0] in ("cd", "pushd", "popd"):
             prev_op = items[idx - 1][1] if idx > 0 and items[idx - 1][0] == "op" else None
             next_op = items[idx + 1][1] if idx + 1 < len(items) and items[idx + 1][0] == "op" else None
+            after = _tokens(items[idx + 2][1]) if idx + 2 < len(items) and items[idx + 2][0] == "seg" else []
+            certain = next_op == "||" and bool(after) and after[0] in ("exit", "return")
             if prev_op == "|" or next_op in ("|", "&"):
                 st.base, st.changed = None, True
+            elif keyword in ("then", "else", "elif", "do"):
+                # Inside if or a loop the cd may not run, or may run more than once.
+                _apply_cd(toks, st, ctx, "||")
+                if keyword == "do" and not os.path.isabs(_expand(toks[1] if len(toks) > 1 else "/", ctx.home)):
+                    st.base = None
             else:
-                _apply_cd(toks, st, ctx, prev_op)
+                _apply_cd(toks, st, ctx, prev_op, certain)
     return None
 
 

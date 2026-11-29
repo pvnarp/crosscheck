@@ -748,6 +748,67 @@ class ReviewRound2Test(Base):
             with self.subTest(c=c):
                 self.deny(self.ev(c))
 
+    # R6.1 A here-string is not a heredoc.
+    def test_here_string_does_not_hide_next_line(self):
+        self.deny(self.ev("cat <<< hello\npython3 -m unittest > %s" % self.out()))
+        self.deny(self.ev("cat <<<hello\ngit push"))
+        self.allow(self.ev("python3 t.py <<< hello"))
+
+    # R6.2 An unquoted heredoc body still runs $( ) and backticks.
+    def test_unquoted_heredoc_body_substitutions(self):
+        for c in ["cat <<EOF > report.md\n$(python3 -m unittest 2>%s)\nEOF" % self.out(),
+                  "cat <<EOF > report.md\n`git push`\nEOF"]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("cat <<'EOF' > report.md\n$(git push)\nEOF"))
+        self.allow(self.ev("cat <<EOF > report.md\n$(date)\nEOF"))
+
+    # R6.3 A cd inside if, while or for may or may not run.
+    def test_cd_inside_control_flow(self):
+        t = self.tmp
+        for c in ["if [ -d %s ]; then cd %s; fi\npython3 -m unittest > results.txt" % (t, t),
+                  "if true; then cd sub; else cd %s; fi; echo x > r.txt" % t,
+                  "for i in 1 2 3; do cd ..; done; echo x > r.txt",
+                  "if true; then cd %s; fi; cat %s" % (self.home, SignInTest.PATHS[1])]:
+            with self.subTest(c=c):
+                self.deny(self.ev(c))
+        self.allow(self.ev("if [ -d sub ]; then cd sub; fi; echo x > r.txt"))
+
+    # R6.4 Only a command word decides that a heredoc body is code.
+    def test_heredoc_code_only_for_command_words(self):
+        self.allow(self.ev("mkdir -p examples/bash && cat > examples/bash/README.md <<'EOF'\nIt's a shell.\nEOF"))
+        self.allow(self.ev("cat > run.sh <<'EOF'\ngit push\nEOF"))
+        self.deny(self.ev("FOO=1 bash <<'EOF'\ngit push\nEOF"))
+        self.deny(self.ev("cat x | sh <<'EOF'\ngit push\nEOF"))
+
+    # R6.5 cd ... || exit stops the shell when the cd fails.
+    def test_cd_or_exit(self):
+        os.makedirs(os.path.join(self.root, "tests"))
+        for c in ["cd tests || exit 1\npython3 -m unittest > ../results.txt", "cd tests || exit; echo x > ../r.txt",
+                  "cd tests || return 1; echo x > ../r.txt"]:
+            with self.subTest(c=c):
+                self.allow(self.ev(c))
+        self.deny(self.ev("cd tests || echo no; echo x > ../r.txt"))
+
+    # R6.6 A brace group opened after && runs only if the cd ran.
+    def test_brace_group_after_cd(self):
+        self.allow(self.ev("cd tests && {\npython3 -m unittest > ../results.txt\n}"))
+        self.deny(self.ev("cd tests && {\necho x > ../../r.txt\n}"))
+
+    # R6.7 Switching to the current branch from either possible directory of the same repo.
+    def test_switch_same_branch_from_possible_dirs(self):
+        self.git_repo(self.root, "iac-696-guard")
+        os.makedirs(os.path.join(self.root, "tests"))
+        self.allow(self.ev("cd tests; git switch iac-696-guard"), branch="iac-696-guard")
+        self.git_repo(os.path.join(self.root, "inner"), "other")
+        self.deny(self.ev("cd inner; git switch iac-696-guard"), branch="iac-696-guard")
+
+    # R6.8 and R6.9 Incomplete commands deny.
+    def test_incomplete_commands_deny(self):
+        for cmd in ["git status &&", "ls ||", "ls |", "python3 -m unittest >", "echo x >>", "echo x 2>"]:
+            with self.subTest(cmd=cmd):
+                self.deny({"tool_name": "Bash", "tool_input": {"cmd": cmd}})
+
     # Nesting past the depth limit must deny, not allow.
     def test_deep_nesting_denied(self):
         import shlex
