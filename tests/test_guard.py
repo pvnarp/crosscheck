@@ -295,5 +295,174 @@ class MainTest(Base):
         self.assertEqual(run("{oops").returncode, 2)
 
 
+def make_git(path, branch="other"):
+    os.makedirs(os.path.join(path, ".git"), exist_ok=True)
+    with open(os.path.join(path, ".git", "HEAD"), "w") as fh:
+        fh.write("ref: refs/heads/%s\n" % branch)
+
+
+class ReviewFixTest(Base):
+    def out(self, name="o.txt"):
+        return os.path.join(self.tmp, "elsewhere", name)
+
+    def ev(self, cmd, cwd=None, tool="shell"):
+        event = sh(cmd, tool)
+        if cwd:
+            event["cwd"] = cwd
+        return event
+
+    # 1
+    def test_attached_redirects(self):
+        out = self.out()
+        inside = os.path.join(self.root, "o.txt")
+        for c in ["echo x>" + out, "echo x>>" + out, "echo x>|" + out, "echo x >|" + out, "echo x&>" + out,
+                  "echo x 2>" + out, "echo x >" + out + " 2>&1"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+        for c in ["echo x>" + inside, "echo x>>" + inside, "echo x>/dev/null", "echo x &>/dev/null",
+                  "python3 t.py 2>&1", "echo x 2>&1 >" + inside, 'echo "a>b"', "echo 'a>/tmp/zz'",
+                  "echo x &> " + inside]:
+            with self.subTest(c=c):
+                self.allow(sh(c))
+
+    # 2
+    def test_cd_changes_base(self):
+        sub = os.path.join(self.root, "sub")
+        for c in ["cd %s && echo x > a" % self.tmp, "pushd %s; echo x > a" % self.tmp, "cd .. && echo x > a",
+                  'cd "$X" && echo x > a', "cd - && echo x > a", "cd %s && echo x | tee a" % self.tmp,
+                  "cd $OTHER; echo x >> a.txt"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+        for c in ["cd %s && echo x > a" % sub, "cd sub && echo x > a", "cd - && echo x > %s/a" % self.root,
+                  "cd %s && echo x | tee a" % sub]:
+            with self.subTest(c=c):
+                self.allow(sh(c))
+
+    # 3
+    def test_relative_signin_reads(self):
+        for c in ["cd %s/.codex && cat auth.json" % self.home, "cd ~/.codex && cat auth.json",
+                  "cd $HOME/.claude && cat .credentials.json", "cd %s/x && cd .. && cat .codex/auth.json" % self.home,
+                  "bash -c 'cd ~/.codex && cat auth.json'"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+        for cwd, c in [(self.home + "/.codex", "cat auth.json"),
+                       (self.home + "/.claude", "cat .credentials.json"),
+                       (self.home + "/.local/share/kiro-cli", "cat data.sqlite3"),
+                       (self.home, "cat .codex/auth.json")]:
+            with self.subTest(cwd=cwd):
+                self.deny(self.ev(c, cwd=cwd))
+        self.allow(self.ev("cat README.md", cwd=self.root))
+        self.allow(sh("cd ~ && cat .bashrc"))
+
+    def test_sign_in_globs(self):
+        for c in ["cat ~/.codex/*", "cat ~/.claude/.cred*", "cat $HOME/.local/share/kiro-cli/*",
+                  "cat %s/.co*/auth.json" % self.home, "cat ${HOME}/.codex/au?h.json"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+        self.allow(sh("cat *.py"))
+        self.allow(sh("ls %s/*" % self.root))
+
+    # 4
+    def test_attached_short_option_values(self):
+        for c in ["git switch -ctask/123", "git checkout -bfeature/x", "git checkout -Bx", "git switch -Cx",
+                  "git checkout -tfoo", "git switch -dmain"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+        self.allow(sh("git checkout -q main"))
+
+    # 5
+    def test_git_dash_c_uses_that_repo(self):
+        inner = os.path.join(self.root, "inner")
+        make_git(inner, "other")
+        self.deny(sh("git -C inner checkout main"))
+        self.deny(sh("git -C %s checkout main" % inner))
+        self.allow(sh("git -C inner checkout other"))
+        self.allow(sh("git -C %s switch other" % inner))
+        os.remove(os.path.join(inner, ".git", "HEAD"))
+        self.deny(sh("git -C inner checkout other"))
+
+    def test_cd_into_repo_uses_that_repo(self):
+        inner = os.path.join(self.root, "inner")
+        make_git(inner, "other")
+        self.deny(sh("cd inner && git checkout main"))
+        self.allow(sh("cd inner && git checkout other"))
+        self.deny(sh('cd "$X" && git checkout main'))
+
+    # 6
+    def test_unreadable_branch_denies_checkout_without_operands(self):
+        for c in ["git checkout", "git switch", "git checkout -q"]:
+            with self.subTest(c=c):
+                self.deny(sh(c), branch=None)
+        self.allow(sh("git checkout"))
+
+    # 7
+    def test_force_rule_scope(self):
+        self.allow(sh("git grep -f pats.txt"))
+        self.allow(sh("git grep -nf pats.txt"))
+        self.allow(sh("git log --grep -f"))
+        for c in ["git push -f", "git branch -f x", "git clean -fd", "git worktree remove -f x", "git add -f x",
+                  "git rm -f x", "git fetch -f", "git submodule update -f", "git mv -f a b", "git checkout -f main",
+                  "git switch -f main", "git reset --force", "git log --force", "git grep --force"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+
+    # 8
+    def test_malformed_events_denied(self):
+        for ev in [{}, {"tool_name": 42, "tool_input": {}}, {"tool_name": ""},
+                   {"tool_name": "Bash", "tool_input": None},
+                   {"tool_name": "Bash", "tool_input": {}},
+                   {"tool_name": "Bash", "tool_input": {"command": 42}},
+                   {"tool_name": "Bash", "tool_input": {"command": [1, 2]}},
+                   {"tool_name": "Write", "tool_input": {"path": 42}},
+                   {"tool_name": "Write", "tool_input": {"paths": [1]}},
+                   {"tool_name": "Read", "tool_input": {"file_path": 3.5}},
+                   {"tool_name": "Read", "tool_input": {"operations": [{"path": None}]}}]:
+            with self.subTest(ev=ev):
+                self.deny(ev)
+
+    def test_list_command_is_checked(self):
+        self.deny({"tool_name": "Bash", "tool_input": {"command": ["git", "push"]}})
+        self.allow({"tool_name": "Bash", "tool_input": {"command": ["git", "status"]}})
+
+    def test_main_exit_2_on_malformed(self):
+        for text in ["{}", '{"tool_name": "Bash", "tool_input": null}',
+                     '{"tool_name": "Write", "tool_input": {"path": 42}}']:
+            with self.subTest(text=text):
+                argv = ["--root", self.root, "--home", self.home]
+                err = io.StringIO()
+                self.assertEqual(guard.main(argv, stdin=io.StringIO(text), stderr=err), 2)
+                self.assertTrue(err.getvalue().strip())
+
+    # 9
+    def test_trace_failure_denies(self):
+        bad = os.path.join(self.tmp, "no", "such", "dir", "trace.log")
+        argv = ["--root", self.root, "--home", self.home, "--trace-keys", bad]
+        err = io.StringIO()
+        code = guard.main(argv, stdin=io.StringIO(json.dumps(sh("git status"))), stderr=err)
+        self.assertEqual(code, 2)
+        self.assertTrue(err.getvalue().strip())
+
+    # 10
+    def test_read_of_unrelated_home_file_allowed(self):
+        self.allow({"tool_name": "read", "tool_input": {"path": os.path.join(self.home, ".bashrc")}})
+        self.allow({"tool_name": "read", "tool_input": {"operations": [{"mode": "Line", "path": "~/.bashrc"}]}})
+
+    # 11
+    def test_unknown_tools_are_checked(self):
+        self.deny({"tool_name": "exec_command", "tool_input": {"command": "git commit -m x"}})
+        self.deny({"tool_name": "run_it", "tool_input": {"cmd": "git push"}})
+        self.deny({"tool_name": "run_it", "tool_input": {"cmd": ["git", "push"]}})
+        self.allow({"tool_name": "exec_command", "tool_input": {"command": "git status"}})
+        self.deny({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": self.out("n.ipynb")}})
+        self.allow({"tool_name": "NotebookEdit",
+                    "tool_input": {"notebook_path": os.path.join(self.root, "n.ipynb")}})
+        for tool in ["create_file", "move_file", "rename_path", "delete_thing", "apply_patch_v2", "file_edit"]:
+            with self.subTest(tool=tool):
+                self.deny({"tool_name": tool, "tool_input": {"path": self.out()}})
+        self.allow({"tool_name": "@kirocrew-dashboard/session_create",
+                    "tool_input": {"agent": "x", "backend": "y"}})
+        self.allow({"tool_name": "mcp_thing", "tool_input": {"query": "x"}})
+
+
 if __name__ == "__main__":
     unittest.main()
