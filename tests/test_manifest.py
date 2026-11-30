@@ -268,5 +268,58 @@ class DashTest(unittest.TestCase):
         self.assertEqual(dash_hits(ROOT, names), [])
 
 
+CLI_COMMANDS = ["next-task", "gate", "fingerprint", "review-prompt", "parse-verdict", "mark-done",
+                "ledger-append", "ledger-credits"]
+OLD_RULES = [
+    "never commit, push or merge",
+    "only after the person clearly says yes",
+    "never pass message to session_create",
+    "use since",
+    "python3 -m crosscheck.cli",
+    "only the task, the cited requirements and the diff, never the builder chat",
+    "verdict: pass",
+    "verdict: needs_changes",
+    "never a pass",
+    "one fix round per task",
+    "needs_human",
+    "say only what ran",
+    "name the limits",
+    "experimental",
+    "always name both agent and backend",
+]
+
+
+class ConductorPromptTest(unittest.TestCase):
+    """Task 7.3: the fallback prompt matches the final command names."""
+
+    def prompt(self):
+        return load_json("agents/crosscheck-conductor.json")["prompt"]
+
+    def test_prompt_names_the_session_tools_agent_and_backend(self):
+        text = self.prompt()
+        for word in ("session_create", "session_send", "session_read_message", "agent", "backend"):
+            self.assertIn(word, text)
+
+    def test_prompt_names_all_eight_cli_commands(self):
+        text = self.prompt()
+        for name in CLI_COMMANDS:
+            self.assertIn(name, text)
+
+    def test_prompt_names_the_conductor_mode_agent_and_says_others_may_be_recorded(self):
+        text = self.prompt()
+        self.assertIn("`default`", text)
+        self.assertIn("install task may record others", text)
+
+    def test_prompt_keeps_every_earlier_rule(self):
+        text = self.prompt().lower()
+        for phrase in OLD_RULES:
+            self.assertIn(phrase, text)
+
+    def test_prompt_has_no_dash_characters(self):
+        text = self.prompt()
+        self.assertNotIn(EM, text)
+        self.assertNotIn(EN, text)
+
+
 if __name__ == "__main__":
     unittest.main()

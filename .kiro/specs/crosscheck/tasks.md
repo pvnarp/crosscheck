@@ -166,8 +166,8 @@ and say why one looks wrong.
     `/work/crosscheck`) and the `review-prompt` and `parse-verdict` commands in `cli.py`, with CLI tests.
     _Requirements: 4.2, 5.1, 5.2, 5.3, 5.4, 5.5_
 
-- [ ] 7. Workflow script and conductor fallback
-  - [ ] 7.1 Write `tests/test_loop.py` first with a fake `ctx` (records `agent`, `approve`, `phase`, `log`,
+- [x] 7. Workflow script and conductor fallback
+  - [x] 7.1 Write `tests/test_loop.py` first with a fake `ctx` (records `agent`, `approve`, `phase`, `log`,
     scripted replies) and a fake command runner. Cases: clean pass in round 1; `NEEDS_CHANGES` then fix then
     `PASS`; gate fail then fix then pass (no reviewer in the failed round); round 2 not clean ends
     `needs_human` with no approval; no verdict gets one follow-up then `needs_human`; tree changed during
@@ -178,13 +178,13 @@ and say why one looks wrong.
     the `reviewer` argument and never `kiro`; `reviewer="claude"` with the argument `claude_ok` false (set
     from S1) is replaced by `codex`; every ledger event has the expected shape.
     _Requirements: 2.1, 2.4, 3.3, 4.1, 4.4, 4.5, 5.5, 6.1, 6.2, 6.3, 6.4, 7.1, 7.2, 7.3, 7.4, 9.1, 11.1, 11.5_
-  - [ ] 7.2 Write `workflows/crosscheck_loop.py` as in the design sketch, with the command runner chosen from
+  - [x] 7.2 Write `workflows/crosscheck_loop.py` as in the design sketch, with the command runner chosen from
     the S2 result (direct subprocess, or a shell-only Kiro step marked `overhead`), the `agent=` names taken
     from the names recorded in `docs/spikes.md`, and the entry point shape recorded in `docs/spikes.md`. The
     loop resolves `repo` through `find_repo`. Ledger writes go through the `ledger-append` command, which
     task 8 adds, so the tests here use the fake runner.
     _Requirements: 1.6, 11.1, 11.3, 11.4, 11.5_
-  - [ ] 7.3 Finish the conductor fallback prompt in `agents/crosscheck-conductor.json` to match the final
+  - [x] 7.3 Finish the conductor fallback prompt in `agents/crosscheck-conductor.json` to match the final
     command names, and add a `tests/test_manifest.py` check that the prompt names `session_create`,
     `session_send`, `agent`, `backend` and each cli command.
     _Requirements: 11.2, 11.3_
