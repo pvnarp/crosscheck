@@ -8,6 +8,7 @@ import json
 import os
 import sys
 
+from crosscheck import gate_step
 from crosscheck import repo as repo_mod
 from crosscheck import tasks_file
 
@@ -32,6 +33,8 @@ def _field(data, name, kind, default=None, required=True):
     value = data[name]
     if kind == "str":
         ok = isinstance(value, str) and value != ""
+    elif kind == "num":
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
     else:
         ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
     if not ok:
@@ -124,7 +127,52 @@ def mark_done(data):
     return {"ticked": ticked}
 
 
-COMMANDS = {"next-task": next_task, "mark-done": mark_done}
+# The git runner for the gate and fingerprint commands, runner(args, cwd).
+# Tests replace it with a fake so that no real git runs.
+GIT_RUNNER = gate_step._git_runner
+
+
+def _repo_for(data):
+    """The repo a command works on: `repo` (or the current directory), via find_repo."""
+    path = _field(data, "repo", "str", required=False)
+    found = repo_mod.find_repo(path if path is not None else os.getcwd(), None)
+    if found is None:
+        raise RepoNotFound()
+    return found
+
+
+def gate(data):
+    command = _field(data, "check_command", "str")
+    timeout = _field(data, "timeout", "num", gate_step.DEFAULT_TIMEOUT, required=False)
+    try:
+        found = _repo_for(data)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    result = gate_step.run_check(found, command, timeout=timeout)
+    out = {"status": result["status"], "exit_code": result["exit_code"],
+           "output_tail": result["output_tail"], "diff": ""}
+    if "reason" in result:
+        out["reason"] = result["reason"]
+    diff = gate_step.build_diff(found, GIT_RUNNER)
+    if "diff" in diff:
+        out["diff"] = diff["diff"]
+    elif out["status"] == "passed":
+        # The reviewer needs the diff, so a passed check without one is an error.
+        out["status"] = "error"
+        out["reason"] = diff["error"]
+    return out
+
+
+def fingerprint(data):
+    try:
+        found = _repo_for(data)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    return {"digest": gate_step.fingerprint(found, GIT_RUNNER)}
+
+
+COMMANDS = {"next-task": next_task, "mark-done": mark_done, "gate": gate,
+            "fingerprint": fingerprint}
 
 
 def main(argv=None, stdin=None, stdout=None):

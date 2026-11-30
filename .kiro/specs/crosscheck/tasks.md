@@ -137,8 +137,8 @@ and say why one looks wrong.
     repo is on a task branch.
     _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 7.3_
 
-- [ ] 5. Gate step
-  - [ ] 5.1 Write `tests/test_gate_step.py` first: pass (exit 0), fail (non-zero), timeout, unstartable command
+- [x] 5. Gate step
+  - [x] 5.1 Write `tests/test_gate_step.py` first: pass (exit 0), fail (non-zero), timeout, unstartable command
     gives `error`, output tail capped at 200 lines and redacted, the child sees no variable except `PATH`,
     `HOME` (a temp dir) and `PYTHONDONTWRITEBYTECODE`, no shell is used (a command with `;` is one argv),
     diff built from an injected runner for tracked changes and an untracked file, `git_unavailable` when the
@@ -148,7 +148,7 @@ and say why one looks wrong.
     non-ignored file changes, unchanged when a git-ignored file appears (for example
     `.claude/settings.local.json`, absent from the runner's list).
     _Requirements: 3.1, 3.2, 3.3, 3.4, 4.4_
-  - [ ] 5.2 Write `crosscheck/gate_step.py` (`run_check`, `build_diff`, `list_files`, `fingerprint`) and the
+  - [x] 5.2 Write `crosscheck/gate_step.py` (`run_check`, `build_diff`, `list_files`, `fingerprint`) and the
     `gate` and `fingerprint` commands in `cli.py` with tests in `tests/test_cli.py`. `gate` and `fingerprint`
     take `repo` through `repo.find_repo`, so the diff covers only that repo.
     _Requirements: 1.6, 3.1, 3.2, 3.3, 3.4, 4.4_

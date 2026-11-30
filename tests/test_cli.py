@@ -520,5 +520,289 @@ class SubprocessTest(CliTestBase):
         self.assertEqual(json.loads(p.stdout)["error"], "missing_field")
 
 
+import shlex  # noqa: E402
+from unittest import mock  # noqa: E402  (used by the gate and fingerprint tests)
+
+
+class FakeGit:
+    """Stands in for the git runner, runner(args, cwd). Runs no real git.
+
+    `diff` answers with a marker naming the cwd. `ls-files -co` lists the files
+    under cwd, the way git would: not .git, not a nested repo, and not `ignored`
+    when the command asks for `--exclude-standard`.
+    """
+
+    def __init__(self, fail=None, ignored=()):
+        self.calls = []
+        self.fail = fail
+        self.ignored = set(ignored)
+
+    def __call__(self, args, cwd):
+        self.calls.append((list(args), cwd))
+        if self.fail is not None:
+            raise self.fail
+        if args[:2] == ["git", "diff"]:
+            return "diff-marker for %s\n" % cwd
+        if "--others" in args:
+            return ""
+        if args[:2] == ["git", "ls-files"]:
+            return "".join(name + "\0" for name in self.listing(cwd, "--exclude-standard" in args))
+        raise AssertionError("unexpected git command: %r" % (args,))
+
+    def listing(self, cwd, exclude=True):
+        names = []
+        for base, dirs, files in os.walk(cwd):
+            dirs[:] = [d for d in dirs if d != ".git"
+                       and not os.path.exists(os.path.join(base, d, ".git"))]
+            for name in files:
+                rel = os.path.relpath(os.path.join(base, name), cwd)
+                if not (exclude and rel in self.ignored):
+                    names.append(rel)
+        return sorted(names)
+
+
+class GateCliBase(CliTestBase):
+    def use_git(self, fake):
+        patcher = mock.patch.object(cli, "GIT_RUNNER", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def in_dir(self, path):
+        old = os.getcwd()
+        os.chdir(path)
+        self.addCleanup(os.chdir, old)
+
+    def script(self, name, source, repo=None):
+        """Write a tiny script in the repo and return its check command."""
+        path = os.path.join(repo or self.repo, name)
+        write(path, source)
+        return " ".join([shlex.quote(sys.executable), shlex.quote(path)])
+
+    def lone_dir(self):
+        lone = os.path.join(self.tmp, "lone")
+        os.makedirs(lone)
+        if _has_git_ancestor(lone):
+            self.skipTest("the temp dir sits inside a git repo")
+        return lone
+
+
+class GateCommandTest(GateCliBase):
+    def setUp(self):
+        super().setUp()
+        self.git = self.use_git(FakeGit())
+
+    def gate(self, command, **extra):
+        payload = {"repo": self.repo, "check_command": command}
+        payload.update(extra)
+        return call("gate", payload)
+
+    def test_passing_check_has_the_table_fields(self):
+        code, out = self.gate(self.script("ok.py", "print('all good')\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual(set(out), {"status", "exit_code", "output_tail", "diff"})
+        self.assertEqual(out["status"], "passed")
+        self.assertEqual(out["exit_code"], 0)
+        self.assertIn("all good", out["output_tail"])
+        self.assertIn("diff-marker", out["diff"])
+
+    def test_failing_check_is_failed_with_its_exit_code(self):
+        code, out = self.gate(self.script(
+            "bad.py", "import sys\nprint('nope', file=sys.stderr)\nsys.exit(2)\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["exit_code"], 2)
+        self.assertIn("nope", out["output_tail"])
+
+    def test_timeout_field_is_used(self):
+        code, out = self.gate(self.script("slow.py", "import time\ntime.sleep(30)\n"),
+                              timeout=1)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "failed")
+        self.assertIsNone(out["exit_code"])
+        self.assertIn("timeout", out["reason"].lower())
+
+    def test_unstartable_command_is_error_with_a_reason(self):
+        code, out = self.gate(os.path.join(self.repo, "no-such-program-xyz"))
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "error")
+        self.assertIsNone(out["exit_code"])
+        self.assertTrue(out["reason"])
+
+    def test_git_unavailable_makes_the_gate_an_error(self):
+        self.use_git(FakeGit(fail=FileNotFoundError("git")))
+        code, out = self.gate(self.script("ok.py", "print('fine')\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "error")
+        self.assertEqual(out["reason"], "git_unavailable")
+        self.assertEqual(out["diff"], "")
+
+    def test_diff_and_check_cover_the_given_repo(self):
+        cmd = self.script("cwd.py", "import os\nprint(os.path.realpath(os.getcwd()))\n")
+        sub = os.path.join(self.repo, "a", "b")
+        os.makedirs(sub)
+        code, out = call("gate", {"repo": sub, "check_command": cmd})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["output_tail"].strip(), self.repo)
+        self.assertTrue(self.git.calls)
+        for args, cwd in self.git.calls:
+            self.assertEqual(cwd, self.repo)
+
+    def test_no_repo_uses_the_current_directory(self):
+        cmd = self.script("cwd.py", "import os\nprint(os.path.realpath(os.getcwd()))\n")
+        deep = os.path.join(self.repo, "a")
+        os.makedirs(deep)
+        self.in_dir(deep)
+        code, out = call("gate", {"check_command": cmd})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["output_tail"].strip(), self.repo)
+
+    def test_repo_not_found_is_a_named_error_with_exit_zero(self):
+        lone = self.lone_dir()
+        code, out = call("gate", {"repo": lone, "check_command": sys.executable})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["error"], "repo_not_found")
+        self.assertNotIn("status", out)
+        self.assertEqual(self.git.calls, [])
+
+    def test_no_repo_and_cwd_outside_any_repo_is_repo_not_found(self):
+        self.in_dir(self.lone_dir())
+        code, out = call("gate", {"check_command": sys.executable})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["error"], "repo_not_found")
+
+    def test_missing_check_command_is_a_usage_error(self):
+        code, out = call("gate", {"repo": self.repo})
+        self.assertEqual(code, 1)
+        self.assertEqual(out, {"error": "missing_field", "field": "check_command"})
+
+    def test_bad_field_types_are_usage_errors(self):
+        for payload in ({"check_command": 5}, {"check_command": ""},
+                        {"check_command": "x", "timeout": "10"},
+                        {"check_command": "x", "timeout": 0},
+                        {"check_command": "x", "timeout": -3},
+                        {"check_command": "x", "timeout": True},
+                        {"check_command": "x", "repo": 5}):
+            code, out = call("gate", dict(payload, repo=payload.get("repo", self.repo)))
+            self.assertEqual(code, 1, payload)
+            self.assertEqual(out["error"], "bad_input", payload)
+
+
+class NestedGateTest(GateCliBase):
+    """A repo nested inside another is its own repo: its diff covers only itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.outer = make_repo(os.path.join(self.tmp, "outer"), "ref: refs/heads/main\n")
+        self.inner = make_repo(os.path.join(self.outer, "sub", "inner"),
+                               "ref: refs/heads/work\n")
+        write(os.path.join(self.outer, "outer.txt"), "outer\n")
+        write(os.path.join(self.inner, "inner.txt"), "inner\n")
+        self.inside = os.path.join(self.inner, "src", "pkg")
+        os.makedirs(self.inside)
+        self.git = self.use_git(FakeGit())
+
+    def test_gate_diff_covers_only_the_inner_repo(self):
+        cmd = self.script("ok.py", "print('ok')\n", repo=self.inner)
+        code, out = call("gate", {"repo": self.inside, "check_command": cmd})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "passed")
+        self.assertIn(self.inner, out["diff"])
+        self.assertNotIn(self.outer + "\n", out["diff"])
+        self.assertTrue(self.git.calls)
+        for args, cwd in self.git.calls:
+            self.assertEqual(cwd, self.inner)
+
+    def test_fingerprint_covers_only_the_inner_repo(self):
+        def digest():
+            code, out = call("fingerprint", {"repo": self.inside})
+            self.assertEqual(code, 0)
+            return out["digest"]
+
+        before = digest()
+        write(os.path.join(self.outer, "outer.txt"), "changed outside\n")
+        write(os.path.join(self.outer, "new-outer.txt"), "more\n")
+        self.assertEqual(digest(), before)
+        write(os.path.join(self.inner, "inner.txt"), "changed inside\n")
+        self.assertNotEqual(digest(), before)
+        for args, cwd in self.git.calls:
+            self.assertEqual(cwd, self.inner)
+
+    def test_inner_repo_check_runs_at_the_inner_root(self):
+        cmd = self.script("cwd.py", "import os\nprint(os.path.realpath(os.getcwd()))\n",
+                          repo=self.inner)
+        code, out = call("gate", {"repo": self.inside, "check_command": cmd})
+        self.assertEqual(out["output_tail"].strip(), self.inner)
+
+
+class FingerprintCommandTest(GateCliBase):
+    def setUp(self):
+        super().setUp()
+        self.git = self.use_git(FakeGit(ignored=[os.path.join(".claude", "settings.local.json")]))
+
+    def digest(self, **extra):
+        payload = {"repo": self.repo}
+        payload.update(extra)
+        code, out = call("fingerprint", payload)
+        self.assertEqual(code, 0)
+        return out
+
+    def test_output_is_one_digest_field(self):
+        out = self.digest()
+        self.assertEqual(set(out), {"digest"})
+        self.assertRegex(out["digest"], r"^[0-9a-f]{64}$")
+
+    def test_stable_when_nothing_changes(self):
+        self.assertEqual(self.digest(), self.digest())
+
+    def test_changes_when_a_tracked_file_or_a_new_file_changes(self):
+        before = self.digest()["digest"]
+        write(os.path.join(self.repo, ".kiro", "specs", "demo", "tasks.md"), TASKS + "\n")
+        after_edit = self.digest()["digest"]
+        self.assertNotEqual(after_edit, before)
+        write(os.path.join(self.repo, "brand_new.py"), "print(1)\n")
+        self.assertNotEqual(self.digest()["digest"], after_edit)
+
+    def test_git_ignored_file_does_not_change_it(self):
+        before = self.digest()["digest"]
+        write(os.path.join(self.repo, ".claude", "settings.local.json"), "{}\n")
+        self.assertEqual(self.digest()["digest"], before)
+
+    def test_no_repo_uses_the_current_directory(self):
+        explicit = self.digest()["digest"]
+        deep = os.path.join(self.repo, "a")
+        os.makedirs(deep)
+        self.in_dir(deep)
+        code, out = call("fingerprint", {})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["digest"], explicit)
+
+    def test_repo_not_found_is_a_named_error_with_exit_zero(self):
+        code, out = call("fingerprint", {"repo": self.lone_dir()})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["error"], "repo_not_found")
+        self.assertNotIn("digest", out)
+
+    def test_bad_repo_type_is_a_usage_error(self):
+        code, out = call("fingerprint", {"repo": 5})
+        self.assertEqual(code, 1)
+        self.assertEqual(out["error"], "bad_input")
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class NoCommitsGateTest(CliTestBase):
+    """A repo with no commits yet still gets a diff (IAC-701 review)."""
+
+    def test_passing_check_on_a_repo_with_no_commits_is_passed_with_a_diff(self):
+        repo = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True)
+        write(os.path.join(repo, "new.txt"), "first file\n")
+        code, out = call("gate", {"repo": repo, "check_command": shlex.join([sys.executable, "-c", "pass"])})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "passed", out)
+        self.assertIn("+first file", out["diff"])
+
+
 if __name__ == "__main__":
     unittest.main()
