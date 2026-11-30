@@ -10,6 +10,7 @@ import sys
 
 from crosscheck import gate_step
 from crosscheck import repo as repo_mod
+from crosscheck import review
 from crosscheck import tasks_file
 
 
@@ -171,8 +172,35 @@ def fingerprint(data):
     return {"digest": gate_step.fingerprint(found, GIT_RUNNER)}
 
 
+def _text_field(data, name):
+    """A required string field. Unlike _field, the empty string is allowed."""
+    if name not in data:
+        raise CliError("missing_field", field=name)
+    if not isinstance(data[name], str):
+        raise CliError("bad_input", field=name)
+    return data[name]
+
+
+def review_prompt(data):
+    if "task" not in data:
+        raise CliError("missing_field", field="task")
+    task = data["task"]
+    if not isinstance(task, dict):
+        raise CliError("bad_input", field="task")
+    text = _text_field(task, "text")
+    requirement_text = _text_field(task, "requirement_text")
+    diff = _text_field(data, "diff")
+    return {"prompt": review.build_prompt(text, requirement_text, diff)}
+
+
+def parse_verdict(data):
+    verdict, findings = review.parse_verdict(_text_field(data, "text"))
+    return {"verdict": verdict, "findings": findings}
+
+
 COMMANDS = {"next-task": next_task, "mark-done": mark_done, "gate": gate,
-            "fingerprint": fingerprint}
+            "fingerprint": fingerprint, "review-prompt": review_prompt,
+            "parse-verdict": parse_verdict}
 
 
 def main(argv=None, stdin=None, stdout=None):

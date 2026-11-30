@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from crosscheck import cli
+from crosscheck import review
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -802,6 +803,167 @@ class NoCommitsGateTest(CliTestBase):
         self.assertEqual(code, 0)
         self.assertEqual(out["status"], "passed", out)
         self.assertIn("+first file", out["diff"])
+
+
+class ReviewPromptCommandTest(unittest.TestCase):
+    TASK = {"id": "9", "title": "Frob", "text": "- [ ] 9. Frobnicate the widget",
+            "requirement_ids": ["9.1"], "requirement_text": "9.1 THE app SHALL frobnicate.",
+            "subtask_ids": []}
+    DIFF = "diff --git a/w.py b/w.py\n+def frob(): pass\n"
+
+    def review(self, **overrides):
+        payload = {"task": dict(self.TASK), "diff": self.DIFF}
+        payload.update(overrides)
+        return call("review-prompt", payload)
+
+    def test_output_is_one_prompt_field(self):
+        code, out = self.review()
+        self.assertEqual(code, 0)
+        self.assertEqual(set(out), {"prompt"})
+        self.assertIsInstance(out["prompt"], str)
+
+    def test_prompt_holds_task_text_requirement_text_and_diff(self):
+        _, out = self.review()
+        self.assertIn(self.TASK["text"], out["prompt"])
+        self.assertIn(self.TASK["requirement_text"], out["prompt"])
+        self.assertIn(self.DIFF, out["prompt"])
+
+    def test_prompt_holds_both_verdict_strings_and_read_only(self):
+        _, out = self.review()
+        self.assertIn("VERDICT: PASS", out["prompt"])
+        self.assertIn("VERDICT: NEEDS_CHANGES", out["prompt"])
+        self.assertIn("read only", out["prompt"].lower())
+
+    def test_other_task_fields_are_not_in_the_prompt(self):
+        task = dict(self.TASK, title="UNIQUE-TITLE-MARKER", id="UNIQUE-ID-MARKER")
+        _, out = self.review(task=task)
+        self.assertNotIn("UNIQUE-TITLE-MARKER", out["prompt"])
+        self.assertNotIn("UNIQUE-ID-MARKER", out["prompt"])
+
+    def test_prompt_is_built_from_text_requirement_text_and_diff_only(self):
+        task = dict(self.TASK, subtask_ids=["9.1", "9.2"], requirement_ids=["9.9"], extra="x")
+        _, out = self.review(task=task)
+        self.assertEqual(out["prompt"],
+                         review.build_prompt(self.TASK["text"], self.TASK["requirement_text"], self.DIFF))
+
+    def test_task_with_only_text_and_requirement_text_is_enough(self):
+        task = {"text": "the task", "requirement_text": "the reqs"}
+        code, out = self.review(task=task)
+        self.assertEqual(code, 0)
+        self.assertIn("the task", out["prompt"])
+
+    def test_empty_diff_is_allowed(self):
+        code, out = self.review(diff="")
+        self.assertEqual(code, 0)
+        self.assertIn("prompt", out)
+
+    def test_task_not_an_object_is_a_usage_error(self):
+        for task in ["text", 5, None, ["text"], True]:
+            with self.subTest(task=task):
+                code, out = self.review(task=task)
+                self.assertEqual(code, 1)
+                self.assertEqual(out["error"], "bad_input")
+
+    def test_task_lacking_text_or_requirement_text_is_a_usage_error(self):
+        for missing in ["text", "requirement_text"]:
+            with self.subTest(missing=missing):
+                task = {k: v for k, v in self.TASK.items() if k != missing}
+                code, out = self.review(task=task)
+                self.assertEqual(code, 1)
+                self.assertIn(out["error"], {"bad_input", "missing_field"})
+
+    def test_task_text_fields_not_strings_are_a_usage_error(self):
+        for field in ["text", "requirement_text"]:
+            for value in [None, 5, ["x"]]:
+                with self.subTest(field=field, value=value):
+                    code, out = self.review(task=dict(self.TASK, **{field: value}))
+                    self.assertEqual(code, 1)
+                    self.assertEqual(out["error"], "bad_input")
+
+    def test_missing_task_is_a_usage_error(self):
+        code, out = call("review-prompt", {"diff": self.DIFF})
+        self.assertEqual(code, 1)
+        self.assertEqual(out, {"error": "missing_field", "field": "task"})
+
+    def test_missing_or_non_string_diff_is_a_usage_error(self):
+        code, out = call("review-prompt", {"task": dict(self.TASK)})
+        self.assertEqual(code, 1)
+        self.assertEqual(out, {"error": "missing_field", "field": "diff"})
+        for diff in [None, 5, ["x"]]:
+            with self.subTest(diff=diff):
+                code, out = self.review(diff=diff)
+                self.assertEqual(code, 1)
+                self.assertEqual(out["error"], "bad_input")
+
+    def test_cited_output_of_next_task_works_unchanged(self):
+        # The loop passes the task object from next-task straight through.
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        repo = make_repo(os.path.join(tmp, "repo"))
+        write(os.path.join(repo, ".kiro", "specs", "demo", "tasks.md"), TASKS)
+        write(os.path.join(repo, ".kiro", "specs", "demo", "requirements.md"), REQS)
+        code, nxt = call("next-task", {"repo": repo, "spec": ".kiro/specs/demo"})
+        self.assertEqual(code, 0)
+        code, out = self.review(task=nxt["task"])
+        self.assertEqual(code, 0)
+        self.assertIn(nxt["task"]["text"], out["prompt"])
+        self.assertNotIn(repo, out["prompt"])
+        self.assertNotIn("task-branch", out["prompt"])
+
+
+class ParseVerdictCommandTest(unittest.TestCase):
+    def parse(self, text):
+        return call("parse-verdict", {"text": text})
+
+    def test_pass(self):
+        code, out = self.parse("- fine\nVERDICT: PASS\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"verdict": "PASS", "findings": "- fine"})
+
+    def test_needs_changes(self):
+        code, out = self.parse("- a.py: wrong\n- b.py: missing\nVERDICT: NEEDS_CHANGES")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"verdict": "NEEDS_CHANGES", "findings": "- a.py: wrong\n- b.py: missing"})
+
+    def test_none_keeps_the_whole_text_as_findings(self):
+        text = "VERDICT: PASS\nbut then more text"
+        code, out = self.parse(text)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"verdict": "none", "findings": text})
+
+    def test_lowercase_is_none(self):
+        code, out = self.parse("x\nverdict: pass")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["verdict"], "none")
+
+    def test_empty_string_is_none(self):
+        code, out = self.parse("")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"verdict": "none", "findings": ""})
+
+    def test_output_fields_are_verdict_and_findings(self):
+        _, out = self.parse("x\nVERDICT: PASS")
+        self.assertEqual(set(out), {"verdict", "findings"})
+
+    def test_text_not_a_string_is_a_usage_error(self):
+        for text in [None, 5, ["VERDICT: PASS"], {"a": 1}, True]:
+            with self.subTest(text=text):
+                code, out = self.parse(text)
+                self.assertEqual(code, 1)
+                self.assertEqual(out["error"], "bad_input")
+
+    def test_missing_text_is_a_usage_error(self):
+        code, out = call("parse-verdict", {})
+        self.assertEqual(code, 1)
+        self.assertEqual(out, {"error": "missing_field", "field": "text"})
+
+    def test_subprocess_round_trip(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        proc = subprocess.run([sys.executable, "-m", "crosscheck.cli", "parse-verdict"], cwd=root,
+                              input=json.dumps({"text": "ok\nVERDICT: PASS"}).encode("utf-8"),
+                              capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), {"verdict": "PASS", "findings": "ok"})
 
 
 if __name__ == "__main__":
