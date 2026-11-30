@@ -321,5 +321,42 @@ class ConductorPromptTest(unittest.TestCase):
         self.assertNotIn(EN, text)
 
 
+class ConductorOrderTest(unittest.TestCase):
+    """Codex review round 1: the fallback runs the same loop as the saved workflow."""
+
+    def sequence(self):
+        text = load_json("agents/crosscheck-conductor.json")["prompt"]
+        self.assertIn("Sequence:", text)
+        return text.split("Sequence:", 1)[1]
+
+    def steps(self):
+        return [line for line in self.sequence().split("\n") if line[:1].isdigit()]
+
+    def test_next_task_runs_before_any_worker_starts(self):
+        steps = self.steps()
+        self.assertIn("next-task", steps[0])
+        self.assertNotIn("session_create", steps[0])
+        self.assertIn("no worker", steps[0].lower())
+        for word in ("outcome", "error"):
+            self.assertIn(word, steps[0])
+
+    def test_follow_up_review_is_fingerprinted_too(self):
+        follow = [s for s in self.steps() if "follow-up" in s]
+        self.assertEqual(len(follow), 1)
+        self.assertIn("fingerprint", follow[0])
+        self.assertIn("tree_changed", follow[0])
+
+    def test_every_command_input_names_repo(self):
+        text = load_json("agents/crosscheck-conductor.json")["prompt"]
+        for name in CLI_COMMANDS:
+            lines = [x for x in text.split("\n") if x.startswith("- " + name + ":")]
+            self.assertEqual(len(lines), 1, name)
+            self.assertIn("repo", lines[0], name)
+
+    def test_a_command_error_ends_the_run(self):
+        text = self.sequence().lower()
+        self.assertIn("a command that prints an error", text)
+
+
 if __name__ == "__main__":
     unittest.main()

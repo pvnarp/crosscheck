@@ -780,5 +780,77 @@ class LedgerTest(unittest.TestCase):
         self.assertNotIn("credits", [e["kind"] for e in s.events])
 
 
+def error_reply(data, index):
+    return {"error": "internal"}
+
+
+class CommandErrorTest(unittest.TestCase):
+    """Codex review round 1: a command that prints {"error": ...} is a failed step, never a result."""
+
+    def assert_failed_run(self, s, name, reason="step_failed"):
+        self.assertEqual(s.result["outcome"], "failed", name)
+        self.assertEqual(s.result["reason"], reason, name)
+        finished = [e for e in s.events if e["kind"] == "run_finished"]
+        self.assertEqual([(e["outcome"], e["reason"]) for e in finished], [("failed", reason)], name)
+
+    def test_failed_fingerprints_end_failed_before_approval(self):
+        s = Scenario(overrides={"fingerprint": error_reply}).run()
+        self.assert_failed_run(s, "fingerprint")
+        self.assertEqual(s.of("approve"), [])
+        self.assertEqual(s.cmds("mark-done"), [])
+
+    def test_failed_second_fingerprint_ends_failed_before_approval(self):
+        def second_fails(data, index):
+            return {"digest": "d1"} if index == 0 else {"error": "internal"}
+        s = Scenario(overrides={"fingerprint": second_fails}).run()
+        self.assert_failed_run(s, "fingerprint")
+        self.assertEqual(s.of("approve"), [])
+
+    def test_failed_mark_done_keeps_the_approval_and_ends_failed(self):
+        s = Scenario(overrides={"mark-done": lambda d, i: {"error": "unknown_task"}}).run()
+        self.assert_failed_run(s, "mark-done")
+        approvals = [e for e in s.events if e["kind"] == "approval"]
+        self.assertEqual([e["decision"] for e in approvals], ["approved"])
+
+    def test_error_from_any_command_ends_failed_and_is_recorded(self):
+        for name in ("gate", "review-prompt", "parse-verdict"):
+            s = Scenario(overrides={name: error_reply}).run()
+            self.assert_failed_run(s, name)
+            self.assertEqual(s.of("approve"), [], name)
+            failed = [e for e in s.events if e["kind"] == "step" and e["status"] == "failed"
+                      and e.get("command") == name]
+            self.assertEqual(len(failed), 1, name)
+            self.assertEqual(failed[0]["reason"], "step_failed", name)
+
+    def test_a_reply_missing_a_field_ends_failed_internal_without_raising(self):
+        cases = {"gate": {"exit_code": 0}, "review-prompt": {"text": "x"},
+                 "parse-verdict": {"findings": ""}}
+        for name, reply in cases.items():
+            s = Scenario(overrides={name: lambda d, i, r=reply: dict(r)}).run()
+            self.assert_failed_run(s, name, reason="internal")
+            self.assertEqual(s.of("approve"), [], name)
+
+
+class CheckCommandDefaultTest(unittest.TestCase):
+    """Codex review round 1: the glossary's default check command is used when none is given."""
+
+    def test_missing_check_command_uses_the_default(self):
+        s = Scenario()
+        del s.args["check_command"]
+        s.run()
+        self.assertEqual(s.result["outcome"], "approved")
+        default = "python3 -m unittest discover"
+        self.assertEqual(s.events[0]["check_command"], default)
+        self.assertEqual([c["input"]["check_command"] for c in s.cmds("gate")], [default])
+
+
+class NoClassTest(unittest.TestCase):
+    """Codex review round 1: the Crew sandbox allows no class statement."""
+
+    def test_source_has_no_class_statement(self):
+        tree = ast.parse(read_source())
+        self.assertEqual([n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)], [])
+
+
 if __name__ == "__main__":
     unittest.main()

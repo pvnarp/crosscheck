@@ -11,6 +11,7 @@ META = {
 CONTROL = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f" \
           "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f"
 HEX = "0123456789abcdef"
+DEFAULT_CHECK_COMMAND = "python3 -m unittest discover"
 DIGITS = "0123456789"
 BACKSLASH = "\\"
 QUOTE = '"'
@@ -96,6 +97,9 @@ async def step_event(st, step, harness, status, reason=None, extra=None):
 
 async def cmd(st, name, data):
     status, res = await raw_cmd(st, name, data)
+    if status == "ok" and "error" in res:
+        # A command that prints {"error": ...} did not do its job.
+        status = "none"
     if status == "ok":
         await step_event(st, "overhead", "kiro", "ok", None, {"command": name})
         return res
@@ -214,9 +218,10 @@ async def loop(st):
     st["task_id"] = task["id"]
     st["repo"] = t["repo"]
     st["ready"] = True
+    check_command = a.get("check_command") or DEFAULT_CHECK_COMMAND
     await event(st, "run_started", {"spec": a["spec"], "task_title": task["title"],
                                     "branch": t.get("branch"), "reviewer": st["reviewer"],
-                                    "check_command": a["check_command"]})
+                                    "check_command": check_command})
     await step_event(st, "overhead", "kiro", "ok", None, {"command": "next-task"})
 
     await work_step(st, "build", build_prompt(task), "build")
@@ -227,12 +232,12 @@ async def loop(st):
     for rnd in (1, 2):
         st["round"] = rnd
         ctx.phase("gate " + str(rnd))
-        gate = await cmd(st, "gate", {"check_command": a["check_command"]})
+        gate = await cmd(st, "gate", {"check_command": check_command})
         gstatus = "ok" if gate["status"] == "passed" else "failed"
         if gate["status"] == "error":
             gstatus = "error"
         await step_event(st, "gate", "script", gstatus, gate.get("reason"),
-                         {"check_command": a["check_command"], "exit_code": gate.get("exit_code"),
+                         {"check_command": check_command, "exit_code": gate.get("exit_code"),
                           "output_tail": gate.get("output_tail", "")})
         if gate["status"] == "error":
             raise end("failed", "gate_error")
@@ -286,6 +291,10 @@ async def workflow(ctx):
     except RuntimeError as exc:
         parts = str(exc).split("|")
         out = (parts[0], parts[1]) if len(parts) == 2 else ("failed", "internal")
+    except Exception:
+        # A reply without a field the loop reads (KeyError and the like) ends the run, never the
+        # workflow itself.
+        out = ("failed", "internal")
     if isinstance(out, dict):
         return out
     outcome, reason = out
