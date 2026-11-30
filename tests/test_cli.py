@@ -528,7 +528,8 @@ class FakeGit:
     """Stands in for the git runner, runner(args, cwd). Runs no real git.
 
     `diff` answers with a marker naming the cwd. `ls-files -co` lists the files
-    under cwd, the way git would: not .git, not a nested repo, not `ignored`.
+    under cwd, the way git would: not .git, not a nested repo, and not `ignored`
+    when the command asks for `--exclude-standard`.
     """
 
     def __init__(self, fail=None, ignored=()):
@@ -545,17 +546,17 @@ class FakeGit:
         if "--others" in args:
             return ""
         if args[:2] == ["git", "ls-files"]:
-            return "".join(name + "\0" for name in self.listing(cwd))
+            return "".join(name + "\0" for name in self.listing(cwd, "--exclude-standard" in args))
         raise AssertionError("unexpected git command: %r" % (args,))
 
-    def listing(self, cwd):
+    def listing(self, cwd, exclude=True):
         names = []
         for base, dirs, files in os.walk(cwd):
             dirs[:] = [d for d in dirs if d != ".git"
                        and not os.path.exists(os.path.join(base, d, ".git"))]
             for name in files:
                 rel = os.path.relpath(os.path.join(base, name), cwd)
-                if rel not in self.ignored:
+                if not (exclude and rel in self.ignored):
                     names.append(rel)
         return sorted(names)
 
@@ -786,6 +787,21 @@ class FingerprintCommandTest(GateCliBase):
         code, out = call("fingerprint", {"repo": 5})
         self.assertEqual(code, 1)
         self.assertEqual(out["error"], "bad_input")
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class NoCommitsGateTest(CliTestBase):
+    """A repo with no commits yet still gets a diff (IAC-701 review)."""
+
+    def test_passing_check_on_a_repo_with_no_commits_is_passed_with_a_diff(self):
+        repo = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True)
+        write(os.path.join(repo, "new.txt"), "first file\n")
+        code, out = call("gate", {"repo": repo, "check_command": shlex.join([sys.executable, "-c", "pass"])})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["status"], "passed", out)
+        self.assertIn("+first file", out["diff"])
 
 
 if __name__ == "__main__":

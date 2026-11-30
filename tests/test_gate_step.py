@@ -348,5 +348,205 @@ class FingerprintTest(GateTestCase):
         self.assertNotEqual(self.gate_step.fingerprint(self.repo, broken), before)
 
 
+GIT = shutil.which("git")
+LINUX_PROC = os.path.isdir("/proc/self")
+
+
+class ReviewFindingTest(GateTestCase):
+    """Regression tests for the task 5 review findings (IAC-701)."""
+
+    def outside(self, text):
+        """A file outside the repo, for symlink tests."""
+        other = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, True)
+        path = os.path.join(other, "outside.txt")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def diff_runner(self, untracked):
+        def runner(args, cwd):
+            if args[:2] == ["git", "diff"]:
+                return ""
+            if args[:2] == ["git", "ls-files"]:
+                return _listing(untracked)
+            raise AssertionError("unexpected git command: %r" % (args,))
+        return runner
+
+    def test_untracked_symlink_diff_shows_the_link_text_not_the_target(self):
+        target = self.outside("outside marker\n")
+        os.symlink(target, os.path.join(self.repo, "link"))
+        diff = self.gate_step.build_diff(self.repo, self.diff_runner(["link"]))["diff"]
+        self.assertNotIn("outside marker", diff)
+        self.assertIn("new file mode 120000", diff)
+        self.assertIn("+" + target, diff)
+
+    def test_symlink_fingerprint_does_not_read_the_target(self):
+        target = self.outside("one\n")
+        os.symlink(target, os.path.join(self.repo, "link"))
+        runner = lambda args, cwd: _listing(["link"])
+        before = self.gate_step.fingerprint(self.repo, runner)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("two\n")
+        self.assertEqual(self.gate_step.fingerprint(self.repo, runner), before)
+        os.remove(os.path.join(self.repo, "link"))
+        os.symlink(target + ".other", os.path.join(self.repo, "link"))
+        self.assertNotEqual(self.gate_step.fingerprint(self.repo, runner), before)
+
+    def test_dangling_symlink_is_still_listed(self):
+        os.symlink(os.path.join(self.repo, "nowhere"), os.path.join(self.repo, "dangling"))
+        names = self.gate_step.list_files(self.repo, lambda args, cwd: _listing(["dangling"]))
+        self.assertEqual(names, ["dangling"])
+
+    def test_executable_bit_changes_the_fingerprint(self):
+        self.put("script", "echo hi\n")
+        runner = lambda args, cwd: _listing(["script"])
+        path = os.path.join(self.repo, "script")
+        os.chmod(path, 0o644)
+        before = self.gate_step.fingerprint(self.repo, runner)
+        os.chmod(path, 0o755)
+        self.assertNotEqual(self.gate_step.fingerprint(self.repo, runner), before)
+
+    def test_executable_untracked_file_is_added_as_mode_100755(self):
+        path = self.put("script", "echo hi\n")
+        os.chmod(path, 0o755)
+        diff = self.gate_step.build_diff(self.repo, self.diff_runner(["script"]))["diff"]
+        self.assertIn("new file mode 100755", diff)
+        self.assertNotIn("100644", diff)
+
+    def child_script(self, marker, double_fork):
+        """A check that leaves a child in its own session, which writes `marker` later."""
+        return (
+            "import os, sys, time\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            "    if %r and os.fork() != 0:\n"
+            "        os._exit(0)\n"
+            "    time.sleep(1.5)\n"
+            "    with open(%r, 'w') as fh:\n"
+            "        fh.write('late')\n"
+            "    os._exit(0)\n"
+            "time.sleep(30)\n" % (double_fork, marker))
+
+    def assert_no_late_write(self, double_fork):
+        other = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, True)
+        marker = os.path.join(other, "late.txt")
+        cmd = self.command("spawn.py", self.child_script(marker, double_fork))
+        result = self.gate_step.run_check(self.repo, cmd, timeout=0.5)
+        self.assertEqual(result["status"], "failed")
+        time.sleep(2.5)
+        self.assertFalse(os.path.exists(marker), "a child of the check outlived the timeout")
+
+    @unittest.skipUnless(LINUX_PROC, "needs /proc")
+    def test_timeout_stops_a_child_in_its_own_session(self):
+        self.assert_no_late_write(double_fork=False)
+
+    @unittest.skipUnless(LINUX_PROC, "needs /proc")
+    def test_timeout_stops_an_orphaned_grandchild(self):
+        self.assert_no_late_write(double_fork=True)
+
+    def test_json_token_value_is_masked(self):
+        value = _fake("A" * 16, "B" * 16)
+        for line in ('{"token": "%s"}' % value, "{'api_key': '%s'}" % value,
+                     '"client_secret":"%s"' % value):
+            tail = self.gate_step._mask(line)
+            self.assertNotIn(value, tail, line)
+
+    def test_only_three_variables_are_passed_to_the_child(self):
+        import subprocess
+        cmd = self.command("ok.py", "print('ok')\n")
+        with mock.patch.dict(os.environ, {"LC_CTYPE": "C", "LANG": "C"}), \
+                mock.patch.object(self.gate_step.subprocess, "Popen",
+                                  wraps=subprocess.Popen) as popen:
+            self.gate_step.run_check(self.repo, cmd, timeout=30)
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(sorted(env), ["HOME", "PATH", "PYTHONDONTWRITEBYTECODE"])
+
+    def test_list_files_asks_git_to_leave_out_ignored_files(self):
+        self.put("kept.txt")
+        self.put(".claude/settings.local.json", "{}\n")
+
+        def runner(args, cwd):
+            names = ["kept.txt"]
+            if "--exclude-standard" not in args:
+                names.append(".claude/settings.local.json")
+            return _listing(names)
+
+        self.assertEqual(self.gate_step.list_files(self.repo, runner), ["kept.txt"])
+
+    def test_no_commits_diffs_against_the_empty_tree(self):
+        empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        calls = []
+
+        def runner(args, cwd):
+            calls.append(list(args))
+            if args == ["git", "diff", "HEAD"]:
+                raise OSError("ambiguous argument 'HEAD'")
+            if args[:2] == ["git", "rev-parse"]:
+                raise OSError("no HEAD commit")
+            if args[:2] == ["git", "hash-object"]:
+                return empty + "\n"
+            if args == ["git", "diff", empty]:
+                return "diff --git a/a.txt b/a.txt\nnew file mode 100644\n+staged\n"
+            if args[:2] == ["git", "ls-files"]:
+                return _listing(["b.txt"])
+            raise AssertionError("unexpected git command: %r" % (args,))
+
+        self.put("b.txt", "untracked\n")
+        result = self.gate_step.build_diff(self.repo, runner)
+        self.assertNotIn("error", result)
+        self.assertIn("+staged", result["diff"])
+        self.assertIn("+untracked", result["diff"])
+        for args in calls:
+            self.assertNotIn("-w", args)
+
+    def test_head_that_exists_but_diff_fails_is_git_unavailable(self):
+        def runner(args, cwd):
+            if args[:2] == ["git", "diff"]:
+                raise OSError("diff failed")
+            if args[:2] == ["git", "rev-parse"]:
+                return "abc\n"
+            return ""
+
+        self.assertEqual(self.gate_step.build_diff(self.repo, runner),
+                         {"error": "git_unavailable"})
+
+    def test_cleanup_ignores_a_reused_pid_that_is_not_our_child(self):
+        me = os.getpid()
+        # 4242 was the check's pid, but it was reaped and now belongs to another
+        # process (parent 1) with a child 4343. Neither may be killed. 5555 is a
+        # new child of ours (an orphan of the check), so it is killed.
+        table = {4242: (1, b"S"), 4343: (4242, b"S"), 5555: (me, b"S")}
+        killed = []
+
+        def fake_kill(pid, sig):
+            killed.append(pid)
+            table.pop(pid, None)
+
+        with mock.patch.object(self.gate_step, "_process_table", lambda: dict(table)), \
+                mock.patch.object(self.gate_step.os, "kill", fake_kill), \
+                mock.patch.object(self.gate_step.os, "waitpid", lambda pid, flags: (0, 0)):
+            self.gate_step._stop_leftovers(4242, set())
+        self.assertEqual(killed, [5555])
+
+    @unittest.skipUnless(GIT, "needs git")
+    def test_real_repo_with_no_commits_shows_staged_and_untracked_as_added(self):
+        import subprocess
+        repo = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True)
+        with open(os.path.join(repo, "staged.txt"), "w") as fh:
+            fh.write("staged line\n")
+        subprocess.run(["git", "add", "staged.txt"], cwd=repo, check=True, capture_output=True)
+        with open(os.path.join(repo, "new.txt"), "w") as fh:
+            fh.write("untracked line\n")
+        result = self.gate_step.build_diff(repo)
+        self.assertNotIn("error", result)
+        self.assertIn("+staged line", result["diff"])
+        self.assertIn("+untracked line", result["diff"])
+        self.assertIn("new file mode", result["diff"])
+
+
 if __name__ == "__main__":
     unittest.main()
