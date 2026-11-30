@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from crosscheck.gate_step import list_files
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EM = "\u2014"
 EN = "\u2013"
@@ -16,43 +18,11 @@ AGENT_FILES = [
     "agents/crosscheck-reviewer.json",
     "agents/crosscheck-conductor.json",
 ]
-SKIP_DIRS = {".git", "local", ".crosscheck", "node_modules", "__pycache__"}
 WRITE_OR_SHELL = {
     "fs_write", "write", "Write", "Edit", "str_replace", "fs_append",
     "delete_file", "apply_patch", "shell", "execute_bash", "Bash",
     "run_command", "control_bash_process",
 }
-
-
-def _git_runner(root):
-    # -z keeps names git would otherwise quote, such as a name with a tab.
-    out = subprocess.run(
-        ["git", "ls-files", "-co", "--exclude-standard", "-z"],
-        cwd=root, capture_output=True, check=True,
-    ).stdout
-    return [name for name in out.decode("utf-8", "surrogateescape").split("\0") if name]
-
-
-def _walk(root):
-    found = []
-    for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        for name in files:
-            found.append(os.path.relpath(os.path.join(base, name), root))
-    return found
-
-
-def list_files(root, runner=_git_runner):
-    """Files git tracks or would add. Falls back to a tree walk if git fails.
-
-    Same contract as gate_step.list_files (task 5.2). Replace this helper
-    with that function when it exists. Paths that no longer exist are skipped.
-    """
-    try:
-        names = list(runner(root))
-    except Exception:
-        names = _walk(root)
-    return [n for n in names if os.path.isfile(os.path.join(root, n))]
 
 
 def dash_hits(root, names):
@@ -192,13 +162,13 @@ class FileListTest(unittest.TestCase):
     def test_runner_list_is_used_and_missing_paths_skipped(self):
         self.put("a.txt")
         self.put("local/x.md", "a " + EM + " b")
-        names = list_files(self.tmp, runner=lambda root: ["a.txt", "gone.txt"])
+        names = list_files(self.tmp, runner=lambda args, cwd: "a.txt\0gone.txt\0")
         self.assertEqual(names, ["a.txt"])
 
     def test_runner_list_reports_dash_file(self):
         self.put("a.txt", "x " + EN + " y")
         self.put("b.txt")
-        names = list_files(self.tmp, runner=lambda root: ["a.txt", "b.txt"])
+        names = list_files(self.tmp, runner=lambda args, cwd: "a.txt\0b.txt\0")
         self.assertEqual(dash_hits(self.tmp, names), ["a.txt"])
 
     def test_walk_fallback_skips_local_and_other_dirs(self):
@@ -209,7 +179,7 @@ class FileListTest(unittest.TestCase):
         self.put("node_modules/p/i.js", EN)
         self.put(".git/config", EM)
 
-        def broken(root):
+        def broken(args, cwd):
             raise OSError("git is not available")
 
         names = sorted(list_files(self.tmp, runner=broken))
@@ -220,7 +190,7 @@ class FileListTest(unittest.TestCase):
         self.put("doc.md", "a " + EM + " b")
         self.put("local/x.md", "a " + EM + " b")
 
-        def broken(root):
+        def broken(args, cwd):
             raise OSError("no git")
 
         names = list_files(self.tmp, runner=broken)
