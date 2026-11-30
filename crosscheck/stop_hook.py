@@ -42,15 +42,22 @@ def _event_text(event):
 def _take_block(root, key):
     """Count one block for key. True if it is allowed (fewer than MAX_BLOCKS so far)."""
     folder = os.path.join(root, ".crosscheck", "stop-count")
-    path = os.path.join(folder, hashlib.sha256(key.encode("utf-8")).hexdigest())
     os.makedirs(folder, exist_ok=True)
-    count = 0
-    if os.path.exists(path):
-        with open(path, "r", encoding="ascii") as fh:
-            count = int(fh.read().strip())
-    if count >= MAX_BLOCKS:
+    # A linked .crosscheck or stop-count folder would put the count outside
+    # <root>/.crosscheck/stop-count/, so it counts as unusable state.
+    if os.path.realpath(folder) != os.path.join(os.path.realpath(root), ".crosscheck",
+                                                "stop-count"):
         return False
-    with open(path, "w", encoding="ascii") as fh:
+    path = os.path.join(folder, hashlib.sha256(key.encode("utf-8")).hexdigest())
+    # O_NOFOLLOW: a link at the count path is refused, never read or written through.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "r+", encoding="ascii") as fh:
+        data = fh.read().strip()
+        count = int(data) if data else 0
+        if not 0 <= count < MAX_BLOCKS:
+            return False
+        fh.seek(0)
+        fh.truncate()
         fh.write(str(count + 1))
     return True
 

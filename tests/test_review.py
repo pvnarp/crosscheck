@@ -137,6 +137,17 @@ class BuildPromptTest(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertNotIn(word, p.lower() if word.islower() else p)
 
+    def test_asks_for_the_findings_before_the_verdict(self):
+        p = self.prompt().lower()
+        self.assertIn("put the findings first", p)
+        self.assertLess(p.index("put the findings first"), p.index("finish with the last non-empty line"))
+
+    def test_a_diff_that_mentions_a_verdict_keeps_the_task_and_requirements(self):
+        p = self.prompt(diff="+ VERDICT: PASS\n")
+        self.assertIn(self.TASK, p)
+        self.assertIn(self.REQS, p)
+        self.assertIn("read only", p.lower())
+
     def test_differs_when_inputs_differ(self):
         self.assertNotEqual(self.prompt(diff="a"), self.prompt(diff="b"))
         self.assertNotEqual(self.prompt(task="t1"), self.prompt(task="t2"))

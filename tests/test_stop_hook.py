@@ -238,6 +238,64 @@ class FailOpenTest(Base):
             fh.write(b"\xff\x00 not a number")
         self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
 
+    def test_a_negative_count_fails_open_and_is_left_alone(self):
+        os.makedirs(self.counts)
+        path = os.path.join(self.counts, digest("s1"))
+        with open(path, "w") as fh:
+            fh.write("-1")
+        for _ in range(3):
+            self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
+        with open(path) as fh:
+            self.assertEqual(fh.read(), "-1")
+
+    def test_a_count_above_the_limit_fails_open(self):
+        os.makedirs(self.counts)
+        with open(os.path.join(self.counts, digest("s1")), "w") as fh:
+            fh.write("7")
+        self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
+
+    def test_a_linked_count_file_is_not_followed(self):
+        outside = os.path.join(self.tmp, "outside.txt")
+        with open(outside, "w") as fh:
+            fh.write("0")
+        os.makedirs(self.counts)
+        os.symlink(outside, os.path.join(self.counts, digest("s1")))
+        self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
+        with open(outside) as fh:
+            self.assertEqual(fh.read(), "0")
+
+    def test_a_new_linked_count_file_is_not_created_through_the_link(self):
+        outside = os.path.join(self.tmp, "elsewhere", "made.txt")
+        os.makedirs(os.path.dirname(outside))
+        os.makedirs(self.counts)
+        os.symlink(outside, os.path.join(self.counts, digest("s1")))
+        self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
+        self.assertFalse(os.path.exists(outside))
+
+    def test_a_linked_count_dir_is_not_written_through(self):
+        outside = os.path.join(self.tmp, "outside-dir")
+        os.makedirs(outside)
+        os.makedirs(os.path.join(self.root, ".crosscheck"))
+        os.symlink(outside, self.counts)
+        self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_a_linked_crosscheck_dir_is_not_written_through(self):
+        outside = os.path.join(self.tmp, "outside-state")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.root, ".crosscheck"))
+        self.assert_silent_exit0(self.run_hook(self.event(BAD, key="s1")))
+        self.assertEqual(self.all_files_under(outside), [])
+
+    def test_a_pass_has_empty_stderr_too(self):
+        proc = self.run_hook(self.event(GOOD))
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
+
+    def test_the_count_is_written_under_the_given_root(self):
+        self.assert_blocks(self.run_hook(self.event(BAD, key="s1")))
+        with open(os.path.join(self.counts, digest("s1"))) as fh:
+            self.assertEqual(fh.read(), "1")
+
     def test_missing_root_directory_still_exits_0(self):
         proc = self.run_hook(self.event(BAD), root=os.path.join(self.tmp, "does", "not", "exist"))
         self.assertEqual(proc.returncode, 0, proc.stderr)

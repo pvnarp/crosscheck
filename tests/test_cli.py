@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from crosscheck import cli
+from crosscheck import review
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -838,6 +839,12 @@ class ReviewPromptCommandTest(unittest.TestCase):
         _, out = self.review(task=task)
         self.assertNotIn("UNIQUE-TITLE-MARKER", out["prompt"])
         self.assertNotIn("UNIQUE-ID-MARKER", out["prompt"])
+
+    def test_prompt_is_built_from_text_requirement_text_and_diff_only(self):
+        task = dict(self.TASK, subtask_ids=["9.1", "9.2"], requirement_ids=["9.9"], extra="x")
+        _, out = self.review(task=task)
+        self.assertEqual(out["prompt"],
+                         review.build_prompt(self.TASK["text"], self.TASK["requirement_text"], self.DIFF))
 
     def test_task_with_only_text_and_requirement_text_is_enough(self):
         task = {"text": "the task", "requirement_text": "the reqs"}
