@@ -153,8 +153,8 @@ and say why one looks wrong.
     take `repo` through `repo.find_repo`, so the diff covers only that repo.
     _Requirements: 1.6, 3.1, 3.2, 3.3, 3.4, 4.4_
 
-- [ ] 6. Review prompt, verdict parser and Stop hook
-  - [ ] 6.1 Write `tests/test_review.py` and `tests/test_stop_hook.py` first. Parser: each verdict, trailing
+- [x] 6. Review prompt, verdict parser and Stop hook
+  - [x] 6.1 Write `tests/test_review.py` and `tests/test_stop_hook.py` first. Parser: each verdict, trailing
     blank lines, trailing spaces, a verdict line in the middle ignored, lowercase and extra words rejected,
     empty text gives `none`, findings are the text before the verdict line. Prompt: contains the task, the
     cited requirement text, the diff and the exact two verdict strings, and states read only. Stop hook: a
@@ -162,7 +162,7 @@ and say why one looks wrong.
     `session_key` prints nothing; reads `assistant_text` and falls back to `assistant_response`; invalid input
     exits 0 with no output (a broken hook must not trap the session); state files go under the given root.
     _Requirements: 5.1, 5.2, 5.3, 5.4, 4.2_
-  - [ ] 6.2 Write `crosscheck/review.py`, `crosscheck/stop_hook.py` (with `--root`, default
+  - [x] 6.2 Write `crosscheck/review.py`, `crosscheck/stop_hook.py` (with `--root`, default
     `/work/crosscheck`) and the `review-prompt` and `parse-verdict` commands in `cli.py`, with CLI tests.
     _Requirements: 4.2, 5.1, 5.2, 5.3, 5.4, 5.5_
 
