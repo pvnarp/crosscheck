@@ -865,5 +865,86 @@ class ReviewRound2Test(Base):
         self.allow(self.ev("bash -c " + shlex.quote("bash -c " + shlex.quote("git status"))))
 
 
+class FailOpenTest(Base):
+    """IAC-697: shell calls with no command, display titles that write, unrecognized tools with a path."""
+
+    def out(self, name="o.txt"):
+        return os.path.join(self.tmp, "elsewhere", name)
+
+    def test_terminal_with_no_command_denies(self):
+        for ev in [{"tool_name": "Terminal", "tool_input": {}},
+                   {"tool_name": "Terminal"},
+                   {"tool_name": "Terminal", "tool_input": None},
+                   {"tool_name": "Terminal", "tool_input": {"command": "  "}}]:
+            with self.subTest(ev=ev):
+                allow, reason = self.decide(ev)
+                self.assertFalse(allow)
+                self.assertIn("could not read the command", reason)
+        self.allow({"tool_name": "Terminal", "tool_input": {"command": "git status"}})
+        self.deny({"tool_name": "Terminal", "tool_input": {"command": "git push"}})
+
+    def test_display_titles_that_write_are_checked(self):
+        inside = os.path.join(self.root, "sub", "a.txt")
+        for title in ["Replace in File", "Creating s2.txt", "Write File", "Deleting a.txt"]:
+            with self.subTest(title=title):
+                self.deny({"tool_name": title, "tool_input": {"path": self.out()}})
+                self.deny({"tool_name": title, "tool_input": {"file_path": "/tmp/x.txt"}})
+                self.allow({"tool_name": title, "tool_input": {"path": inside}})
+        self.deny({"tool_name": "Replace in File", "tool_input": {"path": "../escape.txt"}})
+
+    def test_display_title_with_path_in_it(self):
+        # The path in the title must not turn "Creating" into a read, or hide the verb behind a slash.
+        self.deny({"tool_name": "Creating /tmp/x.txt", "tool_input": {"path": self.out()}})
+        self.allow({"tool_name": "Read file '/etc/hostname'", "tool_input": {"path": "/etc/hostname"}})
+        self.allow({"tool_name": "Read file '%s'" % os.path.join(self.root, "README.md"),
+                    "tool_input": {"path": os.path.join(self.root, "README.md")}})
+
+    def test_unrecognized_tool_with_path_is_checked_as_write(self):
+        for tool in ["zap_file", "Frobnicate", "mcp__thing__sync"]:
+            for key in ["path", "file_path", "filepath", "file", "paths"]:
+                val = [self.out()] if key == "paths" else self.out()
+                with self.subTest(tool=tool, key=key):
+                    self.deny({"tool_name": tool, "tool_input": {key: val}})
+        self.allow({"tool_name": "zap_file", "tool_input": {"path": os.path.join(self.root, "a.txt")}})
+        self.deny({"tool_name": "zap_file", "tool_input": {"path": "~/.codex/auth.json"}})
+
+    def test_reads_stay_allowed(self):
+        for tool in ["read_file", "view", "Read", "fs_read", "Grep", "Glob"]:
+            with self.subTest(tool=tool):
+                self.allow({"tool_name": tool, "tool_input": {"path": os.path.join(self.root, "README.md")}})
+        self.allow({"tool_name": "read_file", "tool_input": {"path": "/etc/hostname"}})
+
+    def test_tools_without_a_path_stay_allowed(self):
+        self.allow({"tool_name": "Frobnicate", "tool_input": {"query": "x"}})
+        self.allow({"tool_name": "Frobnicate", "tool_input": {}})
+        self.allow({"tool_name": "Creating s2.txt", "tool_input": {}})
+
+    def test_cd_reason_names_the_cause_and_the_fix(self):
+        event = sh('cd "$X"; echo x > a.txt')
+        event["cwd"] = self.root
+        allow, reason = self.decide(event)
+        self.assertFalse(allow)
+        self.assertIn("earlier cd that may fail", reason)
+        self.assertIn("&&", reason)
+        self.assertIn("absolute path", reason)
+
+    def test_write_word_with_no_path_key_is_allowed(self):
+        # Spike S3 recorded no write event with a path key (docs/spikes.md), so a write-word tool outside
+        # WRITE_TOOLS that names no path stays allowed. A WRITE_TOOLS name with no path still denies.
+        for ev in [{"tool_name": "Creating s2.txt", "tool_input": {"content": "x"}},
+                   {"tool_name": "Replace in File", "tool_input": {"old_str": "a", "new_str": "b"}},
+                   {"tool_name": "save_note", "tool_input": {"text": "x"}}]:
+            with self.subTest(ev=ev):
+                self.allow(ev)
+        self.deny({"tool_name": "Write File", "tool_input": {"content": "x"}})
+
+    def test_write_word_beats_read_word(self):
+        for tool in ["get_and_save", "read_and_write", "fetch_then_edit", "Saving notes.md"]:
+            with self.subTest(tool=tool):
+                self.deny({"tool_name": tool, "tool_input": {"path": self.out()}})
+                self.deny({"tool_name": tool, "tool_input": {"file_path": "/tmp/x.txt"}})
+                self.allow({"tool_name": tool, "tool_input": {"path": os.path.join(self.root, "a.txt")}})
+
+
 if __name__ == "__main__":
     unittest.main()

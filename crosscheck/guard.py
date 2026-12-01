@@ -2,6 +2,13 @@
 
 Exit 0 allows. Exit 2 denies, with a one-line reason on stderr. Any error exits 2.
 The shell checks are pattern based. A command built at run time can evade them.
+Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
+tool's own name. A title with spaces is judged by its first word. A shell tool call (including `Terminal`)
+with no command to read is denied. A title or tool name that writes files counts as a write tool, even when
+it also holds a read word (`get_and_save` is a write). A tool the guard does not recognize, and that is not
+a read, shell or write tool, is checked as a write when its input carries a path key. Reads of paths inside
+the repo stay allowed. A write-word tool outside WRITE_TOOLS with no path key is allowed: spike S3 recorded
+no write event carrying a path key (see docs/spikes.md).
 Shell commands are first syntax checked with `bash -n`, which runs nothing. bash is required:
 without it every shell call is denied.
 """
@@ -19,10 +26,16 @@ if __package__ in (None, ""):
 from crosscheck import repo  # noqa: E402
 
 SHELL_TOOLS = {"shell", "execute_bash", "bash", "run_command", "control_bash_process", "exec_command",
-               "shell_command", "local_shell", "run_shell_command", "execute_command"}
+               "shell_command", "local_shell", "run_shell_command", "execute_command", "terminal"}
 WRITE_TOOLS = {"write", "fs_write", "edit", "multiedit", "str_replace", "fs_append", "delete_file", "apply_patch"}
-WRITE_WORDS = ("write", "edit", "patch", "create", "delete", "move", "rename")
+WRITE_WORDS = ("write", "edit", "patch", "create", "creating", "delete", "deleting", "move", "moving",
+               "rename", "renaming", "replace", "replacing", "append", "writing", "editing", "patching",
+               "save", "saving")
 READ_TOOLS = {"fs_read", "read", "grep", "glob"}
+# A name made of these words reads. Used only to tell an unrecognized read tool from an unrecognized
+# tool that carries a path.
+READ_WORDS = {"read", "view", "open", "cat", "list", "ls", "search", "find", "show", "get", "grep", "glob",
+              "head", "tail", "stat", "fetch", "reading", "viewing", "opening", "listing", "searching"}
 NEEDS_PATH = {"fs_read", "read"}
 PATH_KEYS = {"path", "file_path", "filepath", "paths", "file", "image_paths", "notebook_path"}
 CONTENT_KEYS = {"content", "file_text", "new_str", "old_str", "patch", "diff", "new_string", "old_string",
@@ -680,7 +693,7 @@ def _check_write_target(target, st, ctx):
     for b in st.possible():
         real = _resolve(expanded, b, ctx)
         if real is None:
-            return _deny("write outside repo", "the directory is not certain after cd, so %s cannot be checked. Use an absolute path inside the repo, or join the cd to the command with &&." % target)
+            return _deny("write outside repo", "the folder for the write to %s depends on an earlier cd that may fail, so it cannot be checked. Join the cd to the write with && or use an absolute path inside the repo." % target)
         if not _inside_root(real, ctx):
             return _outside_reason(target)
     return None
@@ -851,7 +864,12 @@ def _tool_name(event):
     name = event.get("tool_name", event.get("toolName", event.get("tool")))
     if not isinstance(name, str) or not name.strip():
         raise _Malformed("the tool name is missing or not a string")
-    short = name.strip().split("/")[-1].split("__")[-1].lower()
+    stripped = name.strip()
+    if re.search(r"\s", stripped):
+        # A display title such as "Replace in File" or "Read file '/a/b'": the first word says what it does.
+        short = stripped.split()[0].lower()
+    else:
+        short = stripped.split("/")[-1].split("__")[-1].lower()
     if not short:
         raise _Malformed("the tool name %r has no tool part" % name)
     return short
@@ -952,7 +970,7 @@ def _decide(event, root, home, current_branch):
 
     cmd = _command_of(tool_input)
     if is_shell_name and (cmd is None or not cmd.strip()):
-        raise _Malformed("the shell command is missing or empty")
+        raise _Malformed("the guard could not read the command: the shell call has none, or it is empty")
     if cmd is not None:
         _syntax_check(cmd)
         if _signin_hit(cmd, ctx):
@@ -961,11 +979,16 @@ def _decide(event, root, home, current_branch):
         if reason:
             return False, reason
 
-    for p in _tool_paths(name, tool_input, is_write, is_pathy):
+    paths = _tool_paths(name, tool_input, is_write, is_pathy)
+    is_read = name in READ_TOOLS or bool(set(re.split(r"[^a-z0-9]+", name)) & READ_WORDS)
+    # A write word wins over a read word. An unrecognized tool (not shell, write or read) that carries a
+    # path is checked as a write.
+    check_write = is_write or (bool(paths) and not is_pathy and not is_shell_name and not is_read)
+    for p in paths:
         resolved = _resolve(p, ctx.base, ctx)
         if _signin_hit(p, ctx) or _signin_hit(resolved, ctx) or _signin_token(p, _State(ctx.base), ctx):
             return False, _signin_reason()
-        if is_write and not _inside_root(resolved, ctx):
+        if check_write and not _inside_root(resolved, ctx):
             return False, _outside_reason(p)
     return True, ""
 

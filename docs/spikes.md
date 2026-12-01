@@ -124,3 +124,40 @@ For the owner. These are not part of task 2 and are not fixed here.
    '...'`), not the tool's name, and some calls arrive with no input keys. The guard picks write tools by name,
    so in an offline replay of these shapes, `Replace in File` and `Creating ...` with a path in `/tmp` were
    allowed. The guard should judge by input keys and deny a call it cannot read.
+
+### Guard fixes for follow-ups 1 and 3 (IAC-697)
+
+Written but not run. No test or replay has been run for these changes yet, so none of this is verified.
+
+- A shell tool call with no command to read, such as `Terminal` with no input keys, is denied. The reason says
+  the guard could not read the command. `terminal` joins the shell tool names.
+- A tool name with spaces is a display title and is judged by its first word, so a path inside the title
+  cannot hide the verb. `Replace in File`, `Creating ...` and the other `-ing` forms count as write tools, and
+  their paths must be inside the repo.
+- A tool the guard does not recognize (not shell, write or read) that carries a path key is checked as a
+  write. A name made of read words (`read_file`, `view`, `open_file`) is a read, so reads stay allowed.
+- A write whose folder depends on an earlier `cd` that may fail is denied with a reason that says so and
+  suggests joining the `cd` to the write with `&&` or using an absolute path.
+
+Limits: the read-word list is a heuristic. A write word now wins over a read word, and `save` and `saving`
+are write words, so `get_and_save` is checked as a write. The new tests are in `FailOpenTest` in
+`tests/test_guard.py`.
+
+#### A write-word tool with no path key stays allowed
+
+A tool whose name holds a write word but is not in `WRITE_TOOLS` (for example a bare `Creating s2.txt` or
+`save_note`), and whose input has no path key, is still allowed. The guard has no path to check. It was
+left allowed because S3 does not show real write events carrying a path key:
+
+- S3 sent each worker only two shell commands. It recorded no write event, so its trace holds no write
+  tool's input keys. The only keys recorded were `[command, working_dir]` (Kiro shell) and none (Claude Code
+  `Terminal`).
+- Follow-up 3 says display-title calls (`Write File`, `Replace in File`, `Creating s2.txt`) are sent, and
+  that some calls arrive with no input keys. Denying a write-word tool with no path key could then deny
+  every such write.
+
+A name in `WRITE_TOOLS` (`Write File` judges as `write`) with no path still denies, as before.
+
+Limits: this rests on what S3 did not record, not on a recorded write event. The raw trace
+`.crosscheck/spikes/s3-keys.jsonl` was not available to check. A spike that sends one write per worker
+and records its input keys would settle it. If those events carry a path key, this case should deny.
