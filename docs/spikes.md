@@ -127,7 +127,7 @@ For the owner. These are not part of task 2 and are not fixed here.
 
 ### Guard fixes for follow-ups 1 and 3 (IAC-697)
 
-Written but not run. No test or replay has been run for these changes yet, so none of this is verified.
+Covered by unit tests in tests/test_guard.py. Not yet replayed through live Crew dispatch.
 
 - A shell tool call with no command to read, such as `Terminal` with no input keys, is denied. The reason says
   the guard could not read the command. `terminal` joins the shell tool names.
