@@ -124,3 +124,43 @@ For the owner. These are not part of task 2 and are not fixed here.
    '...'`), not the tool's name, and some calls arrive with no input keys. The guard picks write tools by name,
    so in an offline replay of these shapes, `Replace in File` and `Creating ...` with a path in `/tmp` were
    allowed. The guard should judge by input keys and deny a call it cannot read.
+
+### Guard fixes for follow-ups 1 and 3 (IAC-697)
+
+Covered by unit tests in tests/test_guard.py. Not yet replayed through live Crew dispatch.
+
+- A shell tool call with no command to read, such as `Terminal` with no input keys, is denied. The reason says
+  the guard could not read the command. `terminal` joins the shell tool names.
+- A tool name with spaces is a display title and is judged by its first word, so a path inside the title
+  cannot hide the verb. `Replace in File`, `Creating ...` and the other `-ing` forms count as write tools, and
+  their paths must be inside the repo.
+- A tool the guard does not recognize (not shell, write or read) that carries a path key is checked as a
+  write. A name made of read words (`read_file`, `view`, `open_file`) is a read, so reads stay allowed.
+- A write whose folder depends on an earlier `cd` that may fail is denied with a reason that says so and
+  suggests joining the `cd` to the write with `&&` or using an absolute path.
+
+Limits: the read-word list is a heuristic. A write word now wins over a read word, and `save` and `saving`
+are write words, so `get_and_save` is checked as a write. The new tests are in `FailOpenTest` in
+`tests/test_guard.py`.
+
+#### Pathless and malformed writes are denied
+
+The earlier version allowed a write-word tool with no path key (for example `Replace in File` with only
+replacement text, or `save_note`). A Codex review replay showed it, and this is now denied:
+
+- A write must name a target. The guard checks the path in the tool input. If the input names none, it checks
+  a path named in the display title (`Creating /tmp/outside.txt` is checked as `/tmp/outside.txt` and denied
+  as outside the repo). If neither names a path, the write is denied with a reason that says the guard could
+  not read a target path.
+- For any other tool, a tool input that is not an object is denied, and a path key whose value is null,
+  empty, an empty list or not a string is denied.
+- A namespaced tool (`@kirocrew-dashboard/session_create`, `mcp__server__tool`) is not a write by a write
+  word in its name. It is checked as a write only when it carries a path key the guard knows, so
+  `session_create` stays allowed.
+
+Limits:
+
+- A namespaced tool that writes files under a key the guard does not know as a path key is not caught.
+- None of this has been replayed through live Crew dispatch yet. S3 recorded no write event, so if Crew sends
+  ordinary writes without a target the guard can read, they will be denied, and that will show up on the
+  first Crew task.
