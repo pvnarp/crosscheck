@@ -514,10 +514,14 @@ class ReviewFindingTest(GateTestCase):
 
     def test_cleanup_ignores_a_reused_pid_that_is_not_our_child(self):
         me = os.getpid()
-        # 4242 was the check's pid, but it was reaped and now belongs to another
-        # process (parent 1) with a child 4343. Neither may be killed. 5555 is a
-        # new child of ours (an orphan of the check), so it is killed.
-        table = {4242: (1, b"S"), 4343: (4242, b"S"), 5555: (me, b"S")}
+        # The fake pids must never be our own pid. Under `docker compose run --rm dev`
+        # this process is PID 1, so a fixed "other parent" of 1 would be us.
+        stranger = next(p for p in (1, 2) if p != me)
+        reused, grandchild, orphan = [p for p in (4242, 4343, 5555, 6666) if p != me][:3]
+        # `reused` was the check's pid, but it was reaped and now belongs to another
+        # process (parent `stranger`) with a child `grandchild`. Neither may be killed.
+        # `orphan` is a new child of ours (an orphan of the check), so it is killed.
+        table = {reused: (stranger, b"S"), grandchild: (reused, b"S"), orphan: (me, b"S")}
         killed = []
 
         def fake_kill(pid, sig):
@@ -527,8 +531,8 @@ class ReviewFindingTest(GateTestCase):
         with mock.patch.object(self.gate_step, "_process_table", lambda: dict(table)), \
                 mock.patch.object(self.gate_step.os, "kill", fake_kill), \
                 mock.patch.object(self.gate_step.os, "waitpid", lambda pid, flags: (0, 0)):
-            self.gate_step._stop_leftovers(4242, set())
-        self.assertEqual(killed, [5555])
+            self.gate_step._stop_leftovers(reused, set())
+        self.assertEqual(killed, [orphan])
 
     @unittest.skipUnless(GIT, "needs git")
     def test_real_repo_with_no_commits_shows_staged_and_untracked_as_added(self):
