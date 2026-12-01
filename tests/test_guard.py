@@ -928,15 +928,71 @@ class FailOpenTest(Base):
         self.assertIn("&&", reason)
         self.assertIn("absolute path", reason)
 
-    def test_write_word_with_no_path_key_is_allowed(self):
-        # Spike S3 recorded no write event with a path key (docs/spikes.md), so a write-word tool outside
-        # WRITE_TOOLS that names no path stays allowed. A WRITE_TOOLS name with no path still denies.
-        for ev in [{"tool_name": "Creating s2.txt", "tool_input": {"content": "x"}},
-                   {"tool_name": "Replace in File", "tool_input": {"old_str": "a", "new_str": "b"}},
-                   {"tool_name": "save_note", "tool_input": {"text": "x"}}]:
+    def test_pathless_write_denies(self):
+        # A write that names no target in its input or its title cannot be checked, so it denies.
+        for ev in [{"tool_name": "Replace in File", "tool_input": {"old_str": "a", "new_str": "b"}},
+                   {"tool_name": "save_note", "tool_input": {"text": "x"}},
+                   {"tool_name": "Write File", "tool_input": {"content": "x"}},
+                   {"tool_name": "Deleting things", "tool_input": {}}]:
             with self.subTest(ev=ev):
-                self.allow(ev)
-        self.deny({"tool_name": "Write File", "tool_input": {"content": "x"}})
+                allow, reason = self.decide(ev)
+                self.assertFalse(allow)
+                self.assertIn("could not read a target path", reason)
+        # A path in the title is checked when the input names none.
+        self.allow({"tool_name": "Creating s2.txt", "tool_input": {"content": "x"}})
+        self.deny({"tool_name": "Creating %s" % self.out(), "tool_input": {"content": "x"}})
+
+    def test_codex_replay_events_deny(self):
+        # The events Codex's review replay showed as allowed.
+        allow, reason = self.decide({"tool_name": "Creating /tmp/outside.txt", "tool_input": {}})
+        self.assertFalse(allow)
+        self.assertIn("outside the repo", reason)
+        for ev in [{"tool_name": "Replace in File", "tool_input": {"old_str": "a", "new_str": "b"}},
+                   {"tool_name": "zap_file", "tool_input": {"path": None}},
+                   {"tool_name": "zap_file", "tool_input": {"paths": []}},
+                   {"tool_name": "zap_file", "tool_input": "opaque"}]:
+            with self.subTest(ev=ev):
+                self.deny(ev)
+
+    def test_unknown_tool_with_unreadable_path_denies(self):
+        for tool_input in [{"path": None}, {"path": ""}, {"path": "  "}, {"paths": []}, {"path": 42},
+                           {"file_path": ["a", 3]}, "opaque", None, ["a.txt"]]:
+            with self.subTest(tool_input=tool_input):
+                self.deny({"tool_name": "zap_file", "tool_input": tool_input})
+        self.deny({"tool_name": "zap_file"})
+
+    def test_git_write_reason_names_the_pr_flow(self):
+        allow, reason = self.decide(sh("git commit -m x"))
+        self.assertFalse(allow)
+        self.assertIn("PR flow", reason)
+        self.assertNotIn("Claude Code", reason)
+
+    NAMESPACED = ["@kirocrew-dashboard/save_file", "mcp__fs__create_file", "@srv/get_and_save",
+                  "mcp__notes__write_note"]
+
+    def test_namespaced_write_word_tool_with_path_outside_denies(self):
+        for tool in self.NAMESPACED:
+            for key in ["path", "file_path", "paths"]:
+                val = [self.out()] if key == "paths" else self.out()
+                with self.subTest(tool=tool, key=key):
+                    allow, reason = self.decide({"tool_name": tool, "tool_input": {key: val}})
+                    self.assertFalse(allow)
+                    self.assertIn("outside the repo", reason)
+            with self.subTest(tool=tool, inside=True):
+                self.allow({"tool_name": tool, "tool_input": {"path": os.path.join(self.root, "a.txt")}})
+
+    def test_namespaced_write_word_tool_with_unreadable_path_denies(self):
+        for tool in self.NAMESPACED:
+            for tool_input in [{"path": None}, {"path": ""}, {"path": 42}, {"file_path": ["a", 3]},
+                               {"paths": []}]:
+                with self.subTest(tool=tool, tool_input=tool_input):
+                    self.deny({"tool_name": tool, "tool_input": tool_input})
+
+    def test_namespaced_tool_with_no_path_key_is_allowed(self):
+        # Option A: a namespaced tool is a write only when it carries a known path key.
+        self.allow({"tool_name": "@kirocrew-dashboard/session_create",
+                    "tool_input": {"agent": "x", "backend": "y"}})
+        self.allow({"tool_name": "mcp__notes__write_note", "tool_input": {"text": "x"}})
 
     def test_write_word_beats_read_word(self):
         for tool in ["get_and_save", "read_and_write", "fetch_then_edit", "Saving notes.md"]:

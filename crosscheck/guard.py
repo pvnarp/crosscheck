@@ -7,8 +7,11 @@ tool's own name. A title with spaces is judged by its first word. A shell tool c
 with no command to read is denied. A title or tool name that writes files counts as a write tool, even when
 it also holds a read word (`get_and_save` is a write). A tool the guard does not recognize, and that is not
 a read, shell or write tool, is checked as a write when its input carries a path key. Reads of paths inside
-the repo stay allowed. A write-word tool outside WRITE_TOOLS with no path key is allowed: spike S3 recorded
-no write event carrying a path key (see docs/spikes.md).
+the repo stay allowed. A write must name a target: a path in its input, else a path in its display title
+(`Creating s2.txt`), else it is denied. A namespaced tool (`@server/tool`, `mcp__server__tool`) is not a
+write by a write word in its name; it is checked as a write only when it carries a known path key, so a
+namespaced tool that writes under another key is not caught. A tool input that is not an object, or a path
+key whose value is null, empty, an empty list or not a string, is denied for every tool except a patch string.
 Shell commands are first syntax checked with `bash -n`, which runs nothing. bash is required:
 without it every shell call is denied.
 """
@@ -638,7 +641,7 @@ def _check_git(args, ctx, st, prefix=()):
     before_dd = rest[:rest.index("--")] if "--" in rest else rest
 
     if sub in HISTORY_WRITERS:
-        return _deny("git write", "git %s is not allowed. Leave changes in the working tree; Claude Code commits." % sub)
+        return _deny("git write", "git %s is not allowed. Git writes belong to the PR flow, not to Crew workers. Leave changes in the working tree." % sub)
     if sub == "stash" and not (rest and rest[0] in ("list", "show")):
         return _deny("git write", "git stash is not allowed except list and show.")
     if sub == "branch":
@@ -913,13 +916,45 @@ def _start_state(tool_input, ctx):
     return st
 
 
-def _tool_paths(name, tool_input, is_write, is_pathy):
-    """Paths the tool names. Strict for read and write tools, lenient for any other tool."""
+_TITLE_PATH_RE = re.compile(r"/|\.\w")
+
+
+def _is_namespaced(event):
+    """True for a tool name with a server part, such as `@kirocrew-dashboard/session_create` or `mcp__a__b`.
+
+    A display title (a name with spaces) is never namespaced, even when it holds a path.
+    """
+    name = event.get("tool_name", event.get("toolName", event.get("tool")))
+    if not isinstance(name, str):
+        return False
+    stripped = name.strip()
+    return not re.search(r"\s", stripped) and ("/" in stripped or "__" in stripped)
+
+
+def _title_paths(event):
+    """Path-like words after the first word of a display title, such as s2.txt in "Creating s2.txt".
+
+    A word counts only if it holds a slash or a dot before a letter or digit, so "Replace in File"
+    names no path.
+    """
+    name = event.get("tool_name", event.get("toolName", event.get("tool")))
+    parts = name.strip().split(None, 1) if isinstance(name, str) else []
+    if len(parts) < 2:
+        return []
+    words = (w.strip("'\"`,;:()[]") for w in parts[1].split())
+    return [w for w in words if w and _TITLE_PATH_RE.search(w)]
+
+
+def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=()):
+    """Paths the tool names. Every path value must be readable; a write must name a target."""
     paths = []
     if not is_pathy:
-        if isinstance(tool_input, dict):
-            _collect_paths(tool_input, paths, strict=False)
-        return [p for p in paths if p.strip()]
+        if not isinstance(tool_input, dict):
+            raise _Malformed("the tool input is not an object, so the guard cannot read it")
+        _collect_paths(tool_input, paths)
+        if any(not p.strip() for p in paths):
+            raise _Malformed("a path is empty")
+        return paths
     if isinstance(tool_input, str) and is_write:
         paths = _patch_paths(tool_input)
         if not paths:
@@ -932,12 +967,15 @@ def _tool_paths(name, tool_input, is_write, is_pathy):
         for key in PATCH_KEYS:
             if isinstance(tool_input.get(key), str):
                 paths.extend(_patch_paths(tool_input[key]))
-        if name in WRITE_TOOLS and not paths:
-            raise _Malformed("the write names no file")
     if name in NEEDS_PATH and not paths:
         raise _Malformed("the read names no file")
     if any(not p.strip() for p in paths):
         raise _Malformed("a path is empty")
+    if is_write and not paths:
+        # No path in the input: fall back to a path named in the display title, else deny.
+        paths = list(title_paths)
+        if not paths:
+            raise _Malformed("the guard could not read a target path for this write, so it cannot be checked")
     return paths
 
 
@@ -965,7 +1003,10 @@ def _decide(event, root, home, current_branch):
         raise _Malformed("the event cwd is not a usable path")
     ctx = _Ctx(root, home, current_branch, event.get("cwd"))
     is_shell_name = name in SHELL_TOOLS
-    is_write = name in WRITE_TOOLS or any(w in name for w in WRITE_WORDS)
+    has_write_word = any(w in name for w in WRITE_WORDS)
+    # A namespaced tool (`@server/tool`, `mcp__server__tool`) is not a write by its name alone: it is checked
+    # as a write only when it carries a path key, like any unrecognized tool.
+    is_write = name in WRITE_TOOLS or (has_write_word and not _is_namespaced(event))
     is_pathy = is_write or name in READ_TOOLS
 
     cmd = _command_of(tool_input)
@@ -979,11 +1020,12 @@ def _decide(event, root, home, current_branch):
         if reason:
             return False, reason
 
-    paths = _tool_paths(name, tool_input, is_write, is_pathy)
+    paths = _tool_paths(name, tool_input, is_write, is_pathy, _title_paths(event))
     is_read = name in READ_TOOLS or bool(set(re.split(r"[^a-z0-9]+", name)) & READ_WORDS)
     # A write word wins over a read word. An unrecognized tool (not shell, write or read) that carries a
     # path is checked as a write.
-    check_write = is_write or (bool(paths) and not is_pathy and not is_shell_name and not is_read)
+    check_write = is_write or (bool(paths) and not is_pathy and not is_shell_name
+                               and (has_write_word or not is_read))
     for p in paths:
         resolved = _resolve(p, ctx.base, ctx)
         if _signin_hit(p, ctx) or _signin_hit(resolved, ctx) or _signin_token(p, _State(ctx.base), ctx):
