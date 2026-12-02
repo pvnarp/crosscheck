@@ -190,10 +190,23 @@ class ManifestTest(unittest.TestCase):
             self.assertIsInstance(app.get(key), str, key)
             self.assertTrue(app[key].strip(), key)
 
-    def test_app_json_leaves_out_backend_and_ui_entry(self):
+    def test_app_json_leaves_out_ui_entry_until_task_9_3(self):
         app = load_json("app.json")
-        self.assertNotIn("backend", app)
         self.assertNotIn("entry", app.get("ui") or {})
+
+    def test_backend_entry_point_exists_and_is_declared_as_designed(self):
+        backend = load_json("app.json").get("backend")
+        self.assertIsInstance(backend, dict)
+        self.assertEqual(backend.get("entryPoint"), "crosscheck/backend.py")
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, backend["entryPoint"])))
+        self.assertEqual(backend.get("port"), "auto")
+        self.assertEqual(backend.get("healthCheck"), "/health")
+        self.assertEqual(backend.get("type"), "python")
+        self.assertNotIn("signedPrincipal", backend)
+        self.assertNotIn("webOrigin", backend)
+
+    def test_backend_entry_point_is_in_the_checked_paths(self):
+        self.assertIn("crosscheck/backend.py", named_paths(load_json("app.json")))
 
     def test_every_named_path_exists(self):
         app = load_json("app.json")

@@ -8,6 +8,12 @@
     "agents/crosscheck-reviewer.json",
     "agents/crosscheck-conductor.json"
   ],
+  "backend": {
+    "entryPoint": "crosscheck/backend.py",
+    "port": "auto",
+    "healthCheck": "/health",
+    "type": "python"
+  },
   "ui": {
     "pages": [
       {
