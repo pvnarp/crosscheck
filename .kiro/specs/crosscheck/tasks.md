@@ -228,8 +228,8 @@ and say why one looks wrong.
     credential.
     _Requirements: 13.1, 13.2, 13.3, 13.4_
 
-- [ ] 11. Sample spec
-  - [ ] 11.1 Create `examples/sample/` as a tiny repo: `src/wordfreq.py`, `tests/`, a `.gitignore` listing
+- [x] 11. Sample spec
+  - [x] 11.1 Create `examples/sample/` as a tiny repo: `src/wordfreq.py`, `tests/`, a `.gitignore` listing
     `.crosscheck/`, `.claude/settings.local.json` and `__pycache__/` (so the run's ledger and harness files
     stay out of its diff and fingerprint), and a spec under `examples/sample/.kiro/specs/wordfreq/`
     (requirements, design, tasks) with three small tasks (tokenize, count, top N), tests first in each. Keep
