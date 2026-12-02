@@ -23,6 +23,7 @@ from crosscheck import ledger  # noqa: E402
 DEFAULT_LEDGER = "/work/crosscheck/.crosscheck/ledger.jsonl"
 PROXY_HEADER = "X-KiroCrew-Proxy"
 MAX_SKEW = 60
+MAX_BODY = 65536
 _TASK_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
@@ -125,10 +126,29 @@ def handle(method, target, headers, body, path, verifier):
 
 def make_server(port, path, verifier):
     class Handler(http.server.BaseHTTPRequestHandler):
+        def _refuse(self, status, error):
+            data = json.dumps({"error": error}).encode("utf-8")
+            self.close_connection = True
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
         def _serve(self):
-            length = self.headers.get("Content-Length", "0")
+            # The body is bound into the signature, so refuse anything we cannot read exactly.
+            if self.headers.get("Transfer-Encoding") is not None:
+                return self._refuse(400, "unsupported_transfer_encoding")
+            lengths = self.headers.get_all("Content-Length") or []
             body = b""
-            if length.isdigit() and 0 < int(length) <= 65536:
+            if lengths:
+                length = lengths[0]
+                if len(lengths) > 1 or not (length.isascii() and length.isdigit()):
+                    return self._refuse(400, "bad_content_length")
+                if int(length) > MAX_BODY:
+                    return self._refuse(413, "body_too_large")
                 body = self.rfile.read(int(length))
             status, payload, extra = handle(self.command, self.path, self.headers, body, path, verifier)
             data = json.dumps(payload).encode("utf-8")
@@ -140,6 +160,12 @@ def make_server(port, path, verifier):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
+
+        def __getattr__(self, name):
+            # Any other method (TRACE, CONNECT, WebDAV verbs) gets the same 405 as POST.
+            if name.startswith("do_"):
+                return self._serve
+            raise AttributeError(name)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _serve
 

@@ -315,6 +315,109 @@ class ServerTest(BackendCase):
         self.assertEqual(seen, [("1:ab", "GET", "/api/ledger?q=a%20b")])
 
 
+class FramingTest(BackendCase):
+    start = ServerTest.start
+
+    def raw(self, base, head, body=b""):
+        import socket
+        host, port = base[len("http://"):].split(":")
+        with socket.create_connection((host, int(port)), timeout=5) as sock:
+            sock.sendall(head.encode("ascii") + body)
+            chunks = []
+            while True:
+                try:
+                    data = sock.recv(65536)
+                except (ConnectionResetError, socket.timeout):
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+        text = b"".join(chunks).decode("latin-1")
+        line = text.split("\r\n", 1)[0]
+        return int(line.split()[1]), text
+
+    def test_oversized_body_is_413_and_never_verified_as_empty(self):
+        calls = []
+
+        def spy(headers, method, target, body):
+            calls.append(body)
+            return True
+
+        base = self.start(spy)
+        size = 65537
+        head = "GET /api/ledger HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % size
+        status, _ = self.raw(base, head, b"a" * size)
+        self.assertEqual(status, 413)
+        self.assertEqual(calls, [])
+
+    def test_body_at_the_limit_reaches_the_verifier_intact(self):
+        calls = []
+
+        def spy(headers, method, target, body):
+            calls.append(len(body))
+            return True
+
+        base = self.start(spy)
+        head = "GET /api/ledger HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n\r\n"
+        status, _ = self.raw(base, head, b"a" * 65536)
+        self.assertEqual((status, calls), (200, [65536]))
+
+    def test_chunked_transfer_encoding_is_rejected_before_verification(self):
+        calls = []
+
+        def spy(headers, method, target, body):
+            calls.append(body)
+            return True
+
+        base = self.start(spy)
+        head = ("GET /api/ledger HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                "3\r\nabc\r\n0\r\n\r\n")
+        status, _ = self.raw(base, head)
+        self.assertEqual(status, 400)
+        self.assertEqual(calls, [])
+
+    def test_bad_content_length_is_rejected_before_verification(self):
+        calls = []
+
+        def spy(headers, method, target, body):
+            calls.append(body)
+            return True
+
+        base = self.start(spy)
+        for value in ("-1", "abc", "1.5", "", "+5", "5, 5"):
+            with self.subTest(value=value):
+                head = "GET /api/ledger HTTP/1.1\r\nHost: x\r\nContent-Length: %s\r\n\r\n" % value
+                self.assertEqual(self.raw(base, head)[0], 400)
+        self.assertEqual(calls, [])
+
+    def test_duplicate_content_length_is_rejected(self):
+        base = self.start(accept)
+        head = ("GET /api/ledger HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n"
+                "Content-Length: 2\r\n\r\nab")
+        self.assertEqual(self.raw(base, head, b"")[0], 400)
+
+    def test_plain_get_without_content_length_still_works(self):
+        base = self.start(accept)
+        self.assertEqual(self.raw(base, "GET /api/ledger HTTP/1.1\r\nHost: x\r\n\r\n")[0], 200)
+
+    def test_every_non_get_method_gives_405_with_allow_over_http(self):
+        base = self.start(accept)
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "PROPFIND"):
+            with self.subTest(method=method):
+                target = "example.com:80" if method == "CONNECT" else "/api/ledger"
+                status, text = self.raw(
+                    base, "%s %s HTTP/1.1\r\nHost: x\r\n\r\n" % (method, target))
+                self.assertEqual(status, 405)
+                self.assertIn("Allow: GET", text)
+
+    def test_head_gives_405_with_allow_and_no_body(self):
+        base = self.start(accept)
+        status, text = self.raw(base, "HEAD /api/ledger HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertEqual(status, 405)
+        self.assertIn("Allow: GET", text)
+        self.assertTrue(text.endswith("\r\n\r\n"))
+
+
 class ScriptTest(unittest.TestCase):
     def test_runs_as_a_script_and_answers_health(self):
         import socket
