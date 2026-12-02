@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Crosscheck is a Kiro Crew app (Crew 0.13.1) that runs a repo's Kiro spec one task at a time. For the next
+Crosscheck is a Kiro Crew app (Crew 0.14.0) that runs a repo's Kiro spec one task at a time. For the next
 open task in `tasks.md`, a Kiro worker builds it on a task branch, a script runs the repo's check command,
 and a worker on another lab's harness (Codex or Claude Code) reviews the diff against the task, read only.
 The review ends with a verdict. If the verdict asks for changes, Kiro fixes them once and the gate step and

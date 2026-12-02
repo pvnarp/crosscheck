@@ -26,7 +26,7 @@ Open the dashboard with a short-lived link:
 
 ## Layout
 
-- `container/`: the image (Kiro Crew 0.13.1 by digest, Node, Claude Code, Codex, ACP adapters) and
+- `container/`: the image (Kiro Crew 0.14.0 by digest, Node, Claude Code, Codex, ACP adapters) and
   Crew's seccomp profile.
 - `.kiro/`: Kiro's spec, steering and agents.
 - `local-ci/`: the gate (`gate.sh`, run on the Mac), its tests (`gate.test.sh`) and the secret
