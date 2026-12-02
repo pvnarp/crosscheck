@@ -5,10 +5,12 @@ Exit 0 means the command ran; the result may carry an outcome or a named error
 prints {"error": "<code>"}.
 """
 import json
+import math
 import os
 import sys
 
 from crosscheck import gate_step
+from crosscheck import ledger
 from crosscheck import repo as repo_mod
 from crosscheck import review
 from crosscheck import tasks_file
@@ -36,6 +38,11 @@ def _field(data, name, kind, default=None, required=True):
         ok = isinstance(value, str) and value != ""
     elif kind == "num":
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+    elif kind == "int":
+        ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    elif kind == "credits":
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value) and value >= 0)
     else:
         ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
     if not ok:
@@ -198,9 +205,48 @@ def parse_verdict(data):
     return {"verdict": verdict, "findings": findings}
 
 
+def _ledger_path(data):
+    return os.path.join(_repo_for(data), ".crosscheck", "ledger.jsonl")
+
+
+def ledger_append(data):
+    row = {k: v for k, v in data.items() if k != "repo"}
+    try:
+        path = _ledger_path(data)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    try:
+        ledger.append(path, row)
+    except ValueError:
+        raise CliError("bad_input")
+    except OSError:
+        raise CliError("write_failed")
+    return {"ok": True}
+
+
+def ledger_credits(data):
+    run_id = _field(data, "run_id", "str")
+    task_id = _field(data, "task_id", "str")
+    step = _field(data, "step", "str")
+    rnd = _field(data, "round", "int")
+    credits = _field(data, "credits", "credits")
+    try:
+        path = _ledger_path(data)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    try:
+        ledger.set_credits(path, run_id, task_id, step, rnd, credits)
+    except ValueError:
+        raise CliError("bad_input")
+    except OSError:
+        raise CliError("write_failed")
+    return {"ok": True}
+
+
 COMMANDS = {"next-task": next_task, "mark-done": mark_done, "gate": gate,
             "fingerprint": fingerprint, "review-prompt": review_prompt,
-            "parse-verdict": parse_verdict}
+            "parse-verdict": parse_verdict, "ledger-append": ledger_append,
+            "ledger-credits": ledger_credits}
 
 
 def main(argv=None, stdin=None, stdout=None):
