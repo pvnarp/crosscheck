@@ -189,14 +189,14 @@ and say why one looks wrong.
     `session_send`, `agent`, `backend` and each cli command.
     _Requirements: 11.2, 11.3_
 
-- [ ] 8. Ledger store
-  - [ ] 8.1 Write `tests/test_ledger.py` first: append writes one valid line and creates the folder;
+- [x] 8. Ledger store
+  - [x] 8.1 Write `tests/test_ledger.py` first: append writes one valid line and creates the folder;
     `fold` yields steps in order, the last round's gate and verdict, approval, outcome and summed credits;
     a later `credits` line overrides a step's credits; null credits are not summed; unparseable and
     wrong-schema lines are skipped and counted; `redact` truncates and masks `Bearer`, `sk-`, `ghp_`,
     `github_pat_` and `token=` values; unknown fields are dropped; no field can hold a transcript.
     _Requirements: 9.1, 9.2, 9.3, 9.4, 9.6, 9.7_
-  - [ ] 8.2 Write `crosscheck/ledger.py` and the `ledger-append` and `ledger-credits` commands in `cli.py`
+  - [x] 8.2 Write `crosscheck/ledger.py` and the `ledger-append` and `ledger-credits` commands in `cli.py`
     with CLI tests, and add `.crosscheck/` and `.claude/settings.local.json` to `.gitignore` (do not ignore
     `.kiro`).
     _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7_
