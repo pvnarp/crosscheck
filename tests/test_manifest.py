@@ -76,6 +76,25 @@ def missing_paths(root, app):
     return [p for p in named_paths(app) if not os.path.exists(os.path.join(root, p))]
 
 
+def path_problems(root, app):
+    """Task 10.1: every path app.json names is relative, stays inside the repo and
+    exists. A "workflows" key is also a problem, since the manifest leaves it out."""
+    problems = []
+    if "workflows" in app:
+        problems.append("app.json has a workflows key")
+    real_root = os.path.realpath(root)
+    for p in named_paths(app):
+        if os.path.isabs(p) or p.startswith("~") or p.startswith("\\"):
+            problems.append("%s is not relative" % p)
+            continue
+        full = os.path.realpath(os.path.join(root, p))
+        if os.path.commonpath([real_root, full]) != real_root:
+            problems.append("%s is outside the repo" % p)
+        elif not os.path.exists(full):
+            problems.append("%s does not exist" % p)
+    return problems
+
+
 def load_json(rel):
     with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
         return json.load(fh)
@@ -259,6 +278,70 @@ class ReviewFindingTest(unittest.TestCase):
         app = {"agents": ["agents/a.json"],
                "ui": {"pages": [{"route": "/apps/x", "entryPoint": "dist/page.mjs"}]}}
         self.assertEqual(missing_paths(self.tmp, app), [os.path.join("ui", "dist/page.mjs")])
+
+
+class ManifestPathCheckTest(unittest.TestCase):
+    """Task 10.1, automated part: app.json sits at the repo root and every path
+    it names is relative and exists. The live install is not covered here."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def put(self, rel, text="{}\n"):
+        path = os.path.join(self.tmp, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_app_json_is_at_the_repo_root(self):
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "app.json")))
+
+    def test_real_manifest_has_no_path_problems(self):
+        self.assertEqual(path_problems(ROOT, load_json("app.json")), [])
+
+    def test_real_manifest_has_no_workflows_key(self):
+        self.assertNotIn("workflows", load_json("app.json"))
+
+    def test_good_manifest_copy_passes(self):
+        self.put("agents/a.json")
+        self.put("ui/page.mjs", "")
+        app = {"agents": ["agents/a.json"],
+               "ui": {"pages": [{"route": "/apps/x", "entryPoint": "page.mjs"}]}}
+        self.assertEqual(path_problems(self.tmp, app), [])
+
+    def test_missing_path_is_reported(self):
+        app = {"agents": ["agents/gone.json"]}
+        problems = path_problems(self.tmp, app)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("agents/gone.json", problems[0])
+        self.assertIn("does not exist", problems[0])
+
+    def test_absolute_path_is_reported_even_when_the_file_exists(self):
+        self.put("agents/a.json")
+        absolute = os.path.join(self.tmp, "agents", "a.json")
+        problems = path_problems(self.tmp, {"agents": [absolute]})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not relative", problems[0])
+
+    def test_home_relative_path_is_reported(self):
+        problems = path_problems(self.tmp, {"agents": ["~/a.json"]})
+        self.assertTrue(any("not relative" in p for p in problems))
+
+    def test_path_that_leaves_the_repo_is_reported(self):
+        self.put("agents/a.json")
+        outside = os.path.join(os.path.dirname(self.tmp), "outside.json")
+        with open(outside, "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        self.addCleanup(os.remove, outside)
+        problems = path_problems(self.tmp, {"agents": ["../outside.json"]})
+        self.assertTrue(any("outside the repo" in p for p in problems))
+
+    def test_workflows_key_is_reported(self):
+        self.put("agents/a.json")
+        app = {"agents": ["agents/a.json"], "workflows": ["workflows/x.py"]}
+        problems = path_problems(self.tmp, app)
+        self.assertTrue(any("workflows" in p for p in problems))
 
 
 class DashTest(unittest.TestCase):
