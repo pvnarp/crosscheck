@@ -2,7 +2,7 @@
 
 Run tests offline from the repo root with `python3 -m unittest discover`. Write the tests first, run them
 and watch them fail, then write the code. Add no dependencies. Never commit, push or change branches. Do not
-edit tests to make them pass.
+edit tests to make them pass. `tests/test_smoke.py` already exists as a baseline and stays unchanged.
 
 - [ ] 1. Tokenize
   - [ ] 1.1 Write `tests/test_tokenize.py` first: words come back lowercase and in order, punctuation and

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -59,6 +60,28 @@ class SampleTest(unittest.TestCase):
             lines = [line.strip() for line in fh]
         for entry in (".crosscheck/", ".claude/settings.local.json", "__pycache__/"):
             self.assertIn(entry, lines)
+
+    def test_sample_suite_has_a_passing_baseline(self):
+        # The sample's own check command must not report NO TESTS RAN before task 1.
+        saved_path = list(sys.path)
+        saved_mods = {k: v for k, v in sys.modules.items()
+                      if k in ("tests", "src") or k.startswith(("tests.", "src."))}
+        for name in saved_mods:
+            del sys.modules[name]
+        try:
+            suite = unittest.TestLoader().discover(
+                os.path.join(self.copy, "tests"), top_level_dir=self.copy)
+            found = suite.countTestCases()
+            result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+        finally:
+            sys.path[:] = saved_path
+            for name in [k for k in sys.modules
+                         if k in ("tests", "src") or k.startswith(("tests.", "src."))]:
+                del sys.modules[name]
+            sys.modules.update(saved_mods)
+        self.assertGreaterEqual(found, 1)
+        self.assertEqual(result.testsRun, found)
+        self.assertTrue(result.wasSuccessful())
 
     def test_examples_is_not_a_package(self):
         # Root discover must not import the sample's own tests. It only descends into
