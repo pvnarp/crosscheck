@@ -22,7 +22,7 @@ Crosscheck is a Kiro Crew app that runs a repo's Kiro spec one task at a time. F
 
 **Kiro builds each task. A second model reviews it.**
 
-**Built with Kiro, for Kiro.** Kiro wrote the spec, the steering and the agents in [`.kiro/`](.kiro), Kiro CLI runs the gate and the pull request flow, and the app itself runs on Kiro Crew with Kiro as the only builder.
+**Built with Kiro, for Kiro.** Kiro wrote the spec and the steering in [`.kiro/`](.kiro) and the agents in [`agents/`](agents), outside `.kiro/`, Kiro CLI runs the gate and the pull request flow, and the app itself runs on Kiro Crew with Kiro as the only builder.
 
 ## Why route Codex and Claude through Kiro
 
@@ -30,7 +30,7 @@ A Codex or Claude Code review is easy to run on its own. Crosscheck runs it insi
 
 1. **Kiro holds the plan.** The reviewer gets the task and the requirements it cites from Kiro's spec, handed over by Kiro.
 2. **One approval and audit surface.** Crew's approval modes, blocked commands and Security Event Log cover every worker it starts. Limit: Claude Code's own pre-approved tools skip Crew's approvals, so the Claude reviewer's allow list stays read only.
-3. **One guard.** The guard is a Crew hook that runs for every worker. From `docs/spikes.md`, S3: "Whether the guard fires for Codex is not shown." and "The guard allowed the command on Claude Code, and Codex never ran a shell command."
+3. **One guard.** The guard is a Crew hook, but spike S3 failed (`docs/spikes.md`), so it is not shown to cover every worker. What is recorded: it ran for the Kiro worker (hook trace rows for both test commands), but the denial there came from Crew's own rule. On Claude Code it allowed a git publish dry-run, because the shell call reached the hook with no command to read. Codex never ran a shell command, and "Whether the guard fires for Codex is not shown." Unit tests now deny the Claude Code case (IAC-697), but "None of this has been replayed through live Crew dispatch yet."
 4. **One ledger across harnesses.** Crew's session tree records each worker's backend, and Crosscheck's page joins that with credits, gate results and verdicts.
 5. **Credits go to building.** A Codex worker's tokens count on the owner's own Codex plan, not on Kiro credits. Limit: running Codex directly also costs no Kiro credits, so the gain is orchestration and audit, not price.
 6. **An independent second opinion.** The reviewer is a different lab and harness and sees only the task, the requirements and the diff, never the builder's chat.
@@ -58,7 +58,7 @@ The loop runs as a Crew workflow, with a Conductor-mode fallback (`crosscheck-co
 | Custom agents | The builder, the read-only reviewer and the conductor fallback. | [`agents/`](agents) |
 | Kiro Crew | Runs the loop: workers, approvals, the guard hook, the session tree and the dashboard page. | [`app.json`](app.json), [`workflows/`](workflows) |
 | Kiro CLI | Since 2026-11-30, runs the gate and the whole pull request flow (branch, commit, push, review, merge). | [`local-ci/`](local-ci) |
-| Spikes before the build | Three spikes tested the Claude Code worker, the per-step harness and the guard before any app code. | [`docs/spikes.md`](docs/spikes.md) |
+| Spikes early in the build | Three spikes tested the Claude Code worker, the per-step harness and the guard. They ran after task 1's guard, before the rest of the app code. | [`docs/spikes.md`](docs/spikes.md) |
 
 **Other AI tools.** Kiro did most of the building. Claude Code wrote some of the fixes, and OpenAI Codex ran a read-only review of each pull request before I merged it. Inside the app, Codex and Claude Code are the reviewers by design.
 

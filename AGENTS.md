@@ -7,7 +7,9 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
 
 1. **Kiro builds.** Kiro writes all spec text, steering, hooks and agents, and builds every spec task,
    driven from a Crew dashboard chat in Conductor mode. Claude Code wrote the bootstrap (container,
-   gate, git hooks) and writes review fixes, gate fixes and small follow-ups. Claude Code never edits
+   gate, git hooks). Since 2026-11-30 (owner decision), Kiro CLI runs git and the whole pull request
+   flow (branch, commit, push, `gh pr create`, the Codex review run, merge) and writes review fixes,
+   gate fixes and small follow-ups. Claude Code and Codex review only. Claude Code never edits
    `.kiro/specs`.
 2. **`.kiro/` is always committed.** Never ignore `.kiro` or any folder under it. Crew does not run a
    repo's `.kiro/hooks`, so the guard ships as a Crew hook (see `docs/plan.md`).
@@ -16,7 +18,7 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins.
    Only git and the gate run on the Mac, and nothing is installed there. No container mounts the
    Docker socket. Pin exact versions. The repo is mounted at `/work/crosscheck`.
-4. **Gate every landing on main.** Workers edit files on a task branch; Claude Code commits them, then
+4. **Gate every landing on main.** Workers edit files on a task branch; Kiro CLI commits them, then
    runs `bash local-ci/gate.sh` on the Mac on that clean committed head and acts on its exit code.
    The gate's own tests are `bash local-ci/gate.test.sh`. Wire the app's tests into
    `local-ci/app-test.sh` in the same change that adds the first app code.
