@@ -4,7 +4,7 @@ inclusion: always
 
 # Product: Crosscheck
 
-Crosscheck is a Kiro Crew 0.13.1 app. It runs a repo's Kiro spec one task at a time: Kiro builds, a script
+Crosscheck is a Kiro Crew 0.14.0 app. It runs a repo's Kiro spec one task at a time: Kiro builds, a script
 runs the check command, a Codex or Claude Code worker reviews the diff read only, and a person approves.
 
 - Scope is the loop in `docs/plan.md` section 1. Add nothing beyond it. Requirements are in

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Crosscheck is a Kiro Crew 0.13.1 app. Its logic lives in small, stdlib-only Python modules that are unit
+Crosscheck is a Kiro Crew 0.14.0 app. Its logic lives in small, stdlib-only Python modules that are unit
 tested offline. Crew supplies the harnesses, the workflow runner, the hooks and the dashboard. A thin
 workflow script (or, as fallback, a conductor agent) strings the modules together.
 

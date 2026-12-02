@@ -11,7 +11,7 @@ services:
   crew:
     build:
       context: container
-    image: crosscheck-crew:0.13.1-1
+    image: crosscheck-crew:0.14.0-1
     container_name: crosscheck-crew
     ports:
       - "127.0.0.1:5476:5476"
@@ -23,7 +23,7 @@ services:
     restart: "no"
 
   dev:
-    image: crosscheck-crew:0.13.1-1
+    image: crosscheck-crew:0.14.0-1
     entrypoint: ["/usr/bin/env"]
     working_dir: /work/crosscheck
     environment:
