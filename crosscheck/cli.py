@@ -5,6 +5,7 @@ Exit 0 means the command ran; the result may carry an outcome or a named error
 prints {"error": "<code>"}.
 """
 import json
+import math
 import os
 import sys
 
@@ -40,7 +41,8 @@ def _field(data, name, kind, default=None, required=True):
     elif kind == "int":
         ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
     elif kind == "credits":
-        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value) and value >= 0)
     else:
         ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
     if not ok:

@@ -6,6 +6,7 @@ can hold anything but a short value, a capped text, or a list of short ids, so a
 place to go. Text is redacted and then truncated before it is written.
 """
 import json
+import math
 import os
 import re
 import time
@@ -33,6 +34,12 @@ _SECRETS = [
     (re.compile(r"\bghp_[A-Za-z0-9_]+"), "[REDACTED]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]+"), "[REDACTED]"),
     (re.compile(r"(?i)token=\S+"), "token=[REDACTED]"),
+    # design.md, Ledger line: an Authorization value (any scheme, or none), and a long base64 or hex
+    # run (16 or more characters) after key, token, secret or password.
+    (re.compile(r"(?i)(\bAuthorization\s*:\s*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?)[^\s'\"]+"),
+     r"\1[REDACTED]"),
+    (re.compile(r"(?i)(\b[A-Za-z0-9_]*(?:key|token|secret|password)[\"']?\s*[:=]\s*[\"']?)"
+                r"[A-Za-z0-9+/=_.-]{16,}"), r"\1[REDACTED]"),
 ]
 
 
@@ -47,6 +54,44 @@ def redact(text, limit=TEXT_LIMIT):
 
 def _is_num(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _credits_ok(value):
+    """A credit reading: a finite number, not negative."""
+    return _is_num(value) and math.isfinite(value) and value >= 0
+
+
+def _is_str(value):
+    return isinstance(value, str) and value != ""
+
+
+def _is_round(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_structured(text):
+    """True when text parses as a JSON object or array, the shape of a serialized chat."""
+    try:
+        return isinstance(json.loads(text), (dict, list))
+    except (ValueError, RecursionError):
+        return False
+
+
+def _required_ok(event):
+    """Check the fields a kind cannot do without (design.md, Ledger line)."""
+    kind = event["kind"]
+    if isinstance(event.get("findings"), str) and _is_structured(event["findings"]):
+        return False
+    if kind == "step":
+        return _is_str(event.get("step")) and _is_round(event.get("round"))
+    if kind == "credits":
+        return (_is_str(event.get("step")) and _is_round(event.get("round"))
+                and _credits_ok(event.get("credits")))
+    if kind == "approval":
+        return _is_str(event.get("decision"))
+    if kind == "run_finished":
+        return _is_str(event.get("outcome"))
+    return True
 
 
 def _value(kind, value):
@@ -70,6 +115,10 @@ def _clean(event):
     for key in ("run_id", "task_id"):
         if not isinstance(event.get(key), str) or event[key] == "":
             return None
+    if not _required_ok(event):
+        return None
+    if event["kind"] == "step" and _is_num(event.get("credits")) and not _credits_ok(event["credits"]):
+        return None
     out = {"schema": SCHEMA, "kind": event["kind"],
            "run_id": redact(event["run_id"], SHORT_LIMIT), "task_id": redact(event["task_id"], SHORT_LIMIT)}
     for name, kind in FIELDS.items():
@@ -95,8 +144,16 @@ def append(path, event, now=None):
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=True) + "\n")
+    line = json.dumps(row, ensure_ascii=True, allow_nan=False) + "\n"
+    with open(path, "ab") as fh:
+        # A crash can leave a partial last line with no newline. Start this event on a new line so
+        # it stays readable; the partial line is skipped and counted when the file is read.
+        if os.path.getsize(path) > 0:
+            with open(path, "rb") as probe:
+                probe.seek(-1, os.SEEK_END)
+                if probe.read(1) != b"\n":
+                    fh.write(b"\n")
+        fh.write(line.encode("utf-8"))
     return row
 
 
@@ -167,7 +224,13 @@ def fold(events, skipped=0):
             run["outcome"] = ev.get("outcome")
             run["reason"] = ev.get("reason")
     for run in runs:
+        current = None
         for st in run["steps"]:
+            rnd = st["round"]
+            if rnd is not None and (current is None or rnd > current):
+                if current is not None:
+                    run["verdict"] = None  # a new round started: the old verdict is not the last round's
+                current = rnd
             if st["step"] == "gate":
                 run["gate"] = {k: st[k] for k in ("round", "status", "check_command", "exit_code",
                                                   "output_tail", "reason")}
