@@ -202,14 +202,14 @@ and say why one looks wrong.
     _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7_
 
 - [ ] 9. Dashboard backend and page
-  - [ ] 9.1 Read the API reference sections on `permissions.api`, `verify_proxy_request` and the app backend
+  - [x] 9.1 Read the API reference sections on `permissions.api`, `verify_proxy_request` and the app backend
     in `local/reference/app-kit/api-reference.md` and `manifest-reference.md`, then write
     `tests/test_backend.py` first: `/health` returns 200 with no auth; `/api/ledger` and
     `/api/ledger/<task>` return the folded view with a fake verifier that accepts, and 401 with one that
     rejects; non-GET methods return 405; a missing ledger gives an empty list; a bad task id gives 404;
     responses contain no raw ledger line for a skipped one.
     _Requirements: 10.1, 10.2, 10.4, 10.5_
-  - [ ] 9.2 Write `crosscheck/backend.py` and add `backend` to `app.json`; extend `test_manifest.py` to check
+  - [x] 9.2 Write `crosscheck/backend.py` and add `backend` to `app.json`; extend `test_manifest.py` to check
     the entry point exists.
     _Requirements: 10.4_
   - [ ] 9.3 Write `ui/index.mjs` (tasks newest first with outcome, gate, verdict and credits; a task view with
