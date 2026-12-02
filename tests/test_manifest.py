@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import PureWindowsPath
 from unittest import mock
 
 from crosscheck.gate_step import list_files
@@ -152,8 +153,13 @@ def path_problems(root, app):
         if value == "" or posixpath.normpath(value.replace("\\", "/")) == ".":
             problems.append("%s is empty or the repo root" % label)
             continue
-        if os.path.isabs(value) or value.startswith("~") or value.startswith("\\"):
+        win = PureWindowsPath(value)
+        if (os.path.isabs(value) or value.startswith("~") or value.startswith("\\")
+                or win.drive or win.root):
             problems.append("%s is not relative" % value)
+            continue
+        if "\0" in value:
+            problems.append("%r has a NUL byte" % value)
             continue
         if ".." in re.split(r"[\\/]", value):
             problems.append("%s has a .. segment" % value)
@@ -512,6 +518,24 @@ class ManifestPathCheckTest(unittest.TestCase):
             problems = path_problems(self.tmp, app)
             self.assertTrue(any("empty or the repo root" in p for p in problems), (app, problems))
         self.assertEqual(path_problems(self.tmp, {"agents": ["agents/./a.json"]}), [])
+
+    def test_windows_drive_and_root_paths_are_reported_even_when_a_file_has_that_name(self):
+        # Crew 0.14.0 refuses any path with a Windows drive or root (PureWindowsPath
+        # drive or root). On Linux these are ordinary file names, so make them exist.
+        cases = ["C:/agents/a.json", "C:a.json", "c:\\agents\\a.json", "/agents/a.json",
+                 "\\agents\\a.json", "\\\\host\\share\\a.json"]
+        for bad in cases:
+            self.put(bad.replace("\\", "/").lstrip("/") if bad[0] in "/\\" else bad)
+            problems = path_problems(self.tmp, {"agents": [bad]})
+            self.assertTrue(any("not relative" in p for p in problems), (bad, problems))
+        problems = path_problems(self.tmp, {"ui": {"entry": "C:a.json"}})
+        self.assertTrue(any("not relative" in p for p in problems), problems)
+
+    def test_nul_byte_path_is_reported_not_raised(self):
+        self.put("agents/a.json")
+        for app in ({"agents": ["agents/a.json\0x"]}, {"ui": {"entry": "a\0b.mjs"}}):
+            problems = path_problems(self.tmp, app)
+            self.assertTrue(problems, app)
 
     def test_workflows_key_is_reported(self):
         self.put("agents/a.json")
