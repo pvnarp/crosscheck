@@ -1,6 +1,6 @@
-# The Crosscheck dev container: Kiro Crew 0.13.1 with the Claude Code and Codex harnesses.
+# The Crosscheck dev container: Kiro Crew 0.14.0 with the Claude Code and Codex harnesses.
 # Every version is pinned. The base image is Kiro's official release, pinned by digest.
-FROM ghcr.io/kirodotdev/kirocrew:0.13.1@sha256:080c81417fd67d03ca28fdd983cb309efbcea8ee618adaeeb75a2ed96bcf58d1
+FROM ghcr.io/kirodotdev/kirocrew:0.14.0@sha256:92d83f74263d1ccec7d7eb4742920c60654c5ba1bf46fee8a01f75d61aaacabc
 
 ARG TARGETARCH
 ARG NODE_VERSION=24.22.3
