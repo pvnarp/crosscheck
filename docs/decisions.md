@@ -43,7 +43,7 @@ Crosscheck must run from the Mac checkout and still work in the dev container at
   overrides it. The guard takes --also-root DIR (repeatable) so one Crew hook can also guard Coldspot.
 - Agent files use commands relative to the session cwd. The installed hook uses the absolute guard path.
   (Superseded in round 1 and round 3: the agent hooks run the installed copy through `{APP_ROOT}`.)
-- The crew service stays in compose.yaml until the local compose.override.yaml is removed.
+- The crew service stays in compose.yaml until the local compose.override.yaml is removed (removed in IAC-726).
 
 ### Review fix round 1 (IAC-720)
 
@@ -130,3 +130,17 @@ Crosscheck and Coldspot as explicit roots."
   `mv`, `rm`, `mkdir` and similar outside the roots are not denied. Filed as a separate Backlog issue (IAC-725).
 - `.kiro/specs/crosscheck/design.md` (tool classification text) is not edited here: the rules bar Claude Code
   from editing `.kiro/specs`, so Kiro owes that text.
+
+## 2026-12-02: Drop the crew service from compose (IAC-726, step 2 of the Crew migration)
+
+The owner's order: "Drop the Crew service from Crosscheck's compose only if nothing else needs it." His
+conductor deleted the local compose.override.yaml and the Docker Crew container and volumes, so nothing
+extends the service any more.
+
+- compose.yaml loses the `crew` service and the `crew-home` volume. The image build (`build: context:
+  container`, image `crosscheck-crew:0.14.0-1`) moves to `dev`, so `docker compose build dev` builds the same
+  image under the same tag and `local-ci/gate.sh` needs no change. The `dev` profile still works.
+- README.md, AGENTS.md rules 3 and 6, steering tech.md and the spec text no longer tell the reader to start or
+  exec into a crew container. Crew runs as the native Kiro Crew app.
+- `tests/test_compose.py` checks that compose.yaml has no crew service or volume, that `dev` carries the build
+  and the image, and that gate.sh uses the same tag.

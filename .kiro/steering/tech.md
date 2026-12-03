@@ -7,7 +7,7 @@ inclusion: always
 - Language: Python 3.12, standard library only. Add no dependency. The page is a hand-written ES module.
 - Tests: `unittest`, offline, from the repo root with `python3 -m unittest`. Write tests before code. Never
   edit a test to make it pass; stop and say why it looks wrong.
-- Workers run tests from the repo root with `python3 -m unittest` (`/work/crosscheck` in the crew container).
+- Workers run tests from the repo root with `python3 -m unittest` (`/work/crosscheck` in the dev container).
   Workers cannot run
   `docker compose run --rm dev ...` (no Docker socket, no compose file there). The `dev` service is how Claude
   Code runs repo commands from the Mac. Do not run `local-ci/gate.sh`; Claude Code runs it on the Mac after

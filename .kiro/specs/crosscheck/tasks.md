@@ -3,9 +3,9 @@
 Each top-level task is one worker turn or a few short ones. Within a task, write the tests first, run them
 and watch them fail, then write the code. Tests use Python's standard library `unittest`, run offline from
 the repo root (IAC-720: `/work/crosscheck` in the containers, any path on the Mac) with `python3 -m unittest`,
-and add no dependencies. Workers run tests inside the crew container with `python3 -m unittest` from the repo
-root. Workers cannot run `docker compose run --rm dev
-...`: the crew container has no Docker socket and no compose file. The `dev` service is how Claude Code runs
+and add no dependencies. Workers run tests with `python3 -m unittest` from the repo
+root (Kiro Crew runs as the native app, IAC-726). Workers cannot run `docker compose run --rm dev
+...`: they have no Docker socket and no compose file. The `dev` service is how Claude Code runs
 repo commands from the Mac. Never commit, push or change branches. Do not edit tests to make them pass; stop
 and say why one looks wrong.
 
@@ -61,7 +61,7 @@ and say why one looks wrong.
 - [x] 2. Spikes S1 to S3, recorded in `docs/spikes.md`
   - [x] 2.1 Before starting, record the Kiro credit reading before and after each spike (the owner supplies
     it). Confirm the `session_harness` preview is on (Settings, Developer, Feature previews, Agent Harness
-    for worker chats) and this chat is in Conductor mode. Run `git --version` in the crew container and
+    for worker chats) and this chat is in Conductor mode. Run `git --version` where Crew runs and
     record the result, because the gate step's diff needs git.
     _Requirements: 12.1_
   - [x] 2.2 S1, Claude Code worker. First record the agent names available: the output of
@@ -106,7 +106,7 @@ and say why one looks wrong.
     until it exists, write a small helper with the same contract and replace it then), skipping paths that no
     longer exist. If git is unavailable, the list comes from a tree walk that skips `.git`, `local`,
     `.crosscheck` and `node_modules`. The git-ignored `local/` folder holds Crew's App Kit docs with em
-    dashes, so scanning it would fail in the crew container but pass in the landing gate's snapshot. Add a
+    dashes, so scanning it would fail in the Crew app but pass in the landing gate's snapshot. Add a
     test for each source: a fake runner returning a list, and a fake runner that raises with a temp tree where
     `local/x.md` holds a dash and is not reported. Write dash characters in test files as escapes
     (`"\u2014"`, `"\u2013"`), never literally.

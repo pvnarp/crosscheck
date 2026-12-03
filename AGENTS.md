@@ -11,9 +11,10 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    `.kiro/specs`.
 2. **`.kiro/` is always committed.** Never ignore `.kiro` or any folder under it. Crew does not run a
    repo's `.kiro/hooks`, so the guard ships as a Crew hook (see `docs/plan.md`).
-3. **Runs in containers.** The Crew gateway and its workers run in the `crew` service. Workers run
-   tests there with `python3 -m unittest` from `/work/crosscheck`. From the Mac, repo commands such as
-   tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins.
+3. **Runs in containers.** Kiro Crew runs as the native macOS app, so there is no Crew container
+   (IAC-726). Workers run tests with `python3 -m unittest` from the repo root. From the Mac, repo commands
+   such as tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins
+   and carries the image build (`docker compose build dev`).
    Only git and the gate run on the Mac, and nothing is installed there. No container mounts the
    Docker socket. Pin exact versions. In the containers the repo is mounted at `/work/crosscheck`. The
    scripts find their root from where they live, so a Mac checkout works too (IAC-720).
@@ -27,7 +28,8 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    (`.githooks/commit-msg` refuses them). Subjects are imperative, about 50 characters, and end with
    the Linear id in parentheses. Agents in the container never commit or push.
 6. **Secrets.** Kiro, Claude Code and Codex sign in with the owner's own accounts, inside the
-   container, and their sign-ins live only in the `crew-home` volume: never in the repo, a log, a
+   Kiro, Claude Code and Codex sign in with the owner's own accounts, and their sign-ins live only in the
+   native apps' own home folders: never in the repo, a log, a
    prompt or a commit. No API keys. Run `git config core.hooksPath .githooks` once per clone so the
    pre-commit secret scan runs.
 7. **Tests.** Every non-trivial change has tests. Never edit or delete a test to make it pass; stop

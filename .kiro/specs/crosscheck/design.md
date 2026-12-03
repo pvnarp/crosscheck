@@ -23,7 +23,7 @@ Facts this design relies on, with their source in the Crew 0.13.1 docs or the pl
 ## Architecture
 
 ```
-owner / Claude Code (outside Crosscheck)       Crew gateway (crew container)
+owner / Claude Code (outside Crosscheck)       Crew gateway (native Crew app)
   creates task branch ------------------+       +--------------------------------------------+
   commits, landing gate, merge <---------|-+     | workflows/crosscheck_loop.py  (or conductor)|
                                          | |     |   next-task -> build(kiro) -> gate -> review|
@@ -306,9 +306,9 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
   this list, so the git-ignored `local/` folder (Crew's App Kit docs, which contain em dashes) is out of both
   and the workers and the landing gate's snapshot see the same files.
 - Diff: `git diff HEAD` plus each untracked file (`git ls-files --others --exclude-standard`) rendered as an
-  added file. The commands are read only. Install from a git URL already needs `git` in the crew container,
+  added file. The commands are read only. Install from a git URL already needs `git` where Crew runs,
   and the build records `git --version` there. If git is absent the step returns `error: git_unavailable`.
-- Limit: the check command runs in the crew container, whose home holds sign-ins. The scrubbed environment and
+- Limit: the check command runs where Crew runs, whose home holds sign-ins. The scrubbed environment and
   temporary `HOME` keep them out of the process environment, not out of reach by absolute path. The guard does
   not cover this script. The landing gate on the Mac remains the check that counts for merging.
 
