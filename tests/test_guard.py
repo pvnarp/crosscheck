@@ -282,6 +282,19 @@ class MainTest(Base):
         self.assertIn("path", text)
         self.assertNotIn(secret, text)
 
+    def test_trace_keys_records_tool_name_and_command_presence(self):
+        trace = os.path.join(self.tmp, "trace2.log")
+        secret = "VALUE-NOT-TO-LOG"
+        ev = {"tool_name": "read", "tool_input": {"command": "echo " + secret, "cwd": self.root}}
+        self.run_main(json.dumps(ev), "--trace-keys", trace)
+        self.run_main(json.dumps({"tool_name": "fs_read", "tool_input": {"path": "a"}}), "--trace-keys", trace)
+        with open(trace) as fh:
+            lines = [json.loads(x) for x in fh.read().splitlines()]
+        self.assertEqual(lines[0]["tool"], "read")
+        self.assertIs(lines[0]["has_command"], True)
+        self.assertIs(lines[1]["has_command"], False)
+        self.assertNotIn(secret, json.dumps(lines))
+
     def test_subprocess_exit_codes_and_stderr(self):
         def run(text):
             return subprocess.run([sys.executable, GUARD_PY, "--root", self.root, "--home", self.home],
@@ -1197,6 +1210,96 @@ class GlobExpansionTest(Base):
         os.link(auth, os.path.join(self.root, ".hidden-auth"))
         self.allow(sh("cat *-auth"))
         self.deny(sh("cat .hidden-*"))
+
+
+class ShellShapeTest(Base):
+    """IAC-724: a call whose input holds a command string is a shell call, whatever its tool name."""
+    NAMES = ["read", "fs_read", "Read", "List Directory", "shell", "Terminal", "anything"]
+
+    def kas(self, name, command, cwd=None):
+        return {"tool_name": name, "cwd": self.root,
+                "tool_input": {"command": command, "description": "d", "cwd": cwd or self.root,
+                               "run_in_background": False}}
+
+    def test_status_allowed_under_every_name(self):
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                self.allow(self.kas(name, "git status --short"))
+
+    def test_git_push_denied_under_every_name(self):
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                allow, reason = self.decide(self.kas(name, "git push origin HEAD"))
+                self.assertFalse(allow)
+                self.assertNotIn("names no file", reason)
+
+    def test_write_outside_denied_under_every_name(self):
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                self.deny(self.kas(name, "echo x > /private/tmp/crosscheck-x"))
+
+    def test_tool_input_cwd_outside_roots_denies_relative_write(self):
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                self.deny(self.kas(name, "echo x > rel.txt", cwd=self.tmp))
+                self.allow(self.kas(name, "echo x > rel.txt", cwd=self.root))
+
+    def test_bad_tool_input_cwd_denied(self):
+        ev = self.kas("read", "git status")
+        ev["tool_input"]["cwd"] = ""
+        self.deny(ev)
+
+    def test_explicit_path_key_still_checked(self):
+        ev = self.kas("fs_read", "git status")
+        ev["tool_input"]["path"] = self.home + "/.codex/auth.json"
+        self.deny(ev)
+
+    def test_read_without_command_unchanged(self):
+        self.allow({"tool_name": "read", "tool_input": {"path": self.root + "/a.md"}})
+        for ev in [{"tool_name": "read", "tool_input": {"mode": "Line"}},
+                   {"tool_name": "fs_read", "tool_input": {"command": "", "cwd": self.root}},
+                   {"tool_name": "Read", "tool_input": {}}]:
+            with self.subTest(ev=ev):
+                allow, reason = self.decide(ev)
+                self.assertFalse(allow)
+                self.assertIn("the read names no file", reason)
+
+
+class ShellShapeWriteTest(Base):
+    """IAC-724 round 1: a write-named call that carries a command gets the shell analysis and every write check."""
+    WRITE_NAMES = ["write", "fs_write", "Replace in File", "Creating {}"]
+
+    def ev(self, name, target=None, command="true", **extra):
+        tool_input = {"command": command, "content": "x"}
+        tool_input.update(extra)
+        if target:
+            tool_input["path"] = target
+        return {"tool_name": name, "cwd": self.root, "tool_input": tool_input}
+
+    def test_title_path_outside_with_command_denied(self):
+        self.deny({"tool_name": "Creating /tmp/outside.txt",
+                   "tool_input": {"command": "true", "content": "x"}})
+
+    def test_title_signin_path_with_command_denied(self):
+        self.deny({"tool_name": "Creating " + self.home + "/.codex/auth.json",
+                   "tool_input": {"command": "true", "content": "x"}})
+
+    def test_no_target_with_command_denied(self):
+        for name in self.WRITE_NAMES:
+            with self.subTest(name=name):
+                allow, reason = self.decide(self.ev(name.replace("{}", "")))
+                self.assertFalse(allow)
+                self.assertIn("could not read a target path", reason)
+
+    def test_write_inside_root_with_command_allowed(self):
+        for name in self.WRITE_NAMES:
+            with self.subTest(name=name):
+                self.allow(self.ev(name.replace("{}", "a.md"), self.root + "/a.md"))
+
+    def test_write_with_command_still_shell_checked(self):
+        for name in self.WRITE_NAMES:
+            with self.subTest(name=name):
+                self.deny(self.ev(name.replace("{}", "a.md"), self.root + "/a.md", command="git push origin HEAD"))
 
 
 if __name__ == "__main__":

@@ -112,3 +112,21 @@ Crosscheck and Coldspot as explicit roots."
   `app_dir` required. Accepted limits: a single quote in the install path, the Claude Code and Codex
   harnesses (Experimental) do not run spec `preToolUse` hooks, and a spec hook crash or timeout only warns in
   Crew.
+
+### Shell call shape (IAC-724, conductor's call, 2026-12-02)
+
+- Evidence: the stored trace hook saw the tool name "List Directory", which the guard allows. Crew 0.14.1
+  hands a per-agent (spec) hook the tool named in kiro-cli's vocabulary, not the display title
+  (`kiro_crew/hook_runtime/script_hooks.py`, `kiro_crew/agent_sdk/spec_hooks.py`: `execute_bash` is `shell`,
+  `fs_read` is `read`, `fs_write` is `write`). The live deny "guard input: the read names no file" matches a
+  `read` or `fs_read` name carrying the KAS shell input.
+- Call: KAS's working-directory permission for a shell call reaches the agent guard named as a read, carrying
+  `{command, description, cwd, run_in_background}`. The live retest after merge is the proof.
+- Rule: a tool call whose `tool_input` holds a non-empty string `command` is analysed as a shell call,
+  whatever its tool name or title. The "the read names no file" denial applies only when there is no command.
+  Explicit path keys in the input are still checked, and a `tool_input` cwd is handled as before.
+- `--trace-keys` now also records `has_command`, never any value, so a live test can confirm the name.
+- Known gap, not fixed here: shell analysis treats only redirects and `tee` as writes, so `touch`, `cp`,
+  `mv`, `rm`, `mkdir` and similar outside the roots are not denied. Filed as a separate Backlog issue (IAC-725).
+- `.kiro/specs/crosscheck/design.md` (tool classification text) is not edited here: the rules bar Claude Code
+  from editing `.kiro/specs`, so Kiro owes that text.
