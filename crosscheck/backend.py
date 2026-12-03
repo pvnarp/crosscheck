@@ -32,6 +32,54 @@ def ledger_path(env=None):
     return env.get("CROSSCHECK_LEDGER") or DEFAULT_LEDGER
 
 
+LEDGERS_FILE_MAX_BYTES = 64 * 1024
+LEDGERS_MAX_PATHS = 50
+_APP_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _listed_paths(env):
+    """Absolute paths from <KIROCREW_HOME>/apps/<KIROCREW_APP_NAME>/data/ledgers.txt, or []."""
+    home = env.get("KIROCREW_HOME")
+    name = env.get("KIROCREW_APP_NAME")
+    if not home or not name or name in (".", "..") or not _APP_NAME.match(name):
+        return []
+    listing = os.path.join(home, "apps", name, "data", "ledgers.txt")
+    try:
+        with open(listing, "rb") as fh:
+            data = fh.read(LEDGERS_FILE_MAX_BYTES)
+    except OSError:
+        return []
+    paths = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or not os.path.isabs(line):
+            continue
+        paths.append(line)
+        if len(paths) >= LEDGERS_MAX_PATHS:
+            break
+    return paths
+
+
+def ledger_paths(env=None):
+    """The ledger files to read: CROSSCHECK_LEDGER, else the paths listed in the app data folder's
+    ledgers.txt, else the default. Read on every call, so a new line needs no restart."""
+    env = os.environ if env is None else env
+    explicit = env.get("CROSSCHECK_LEDGER")
+    if explicit:
+        return [explicit]
+    return _listed_paths(env) or [DEFAULT_LEDGER]
+
+
+def _read_all(path):
+    paths = [path] if isinstance(path, str) else list(path)
+    events, skipped = [], 0
+    for one in paths:
+        got, bad = ledger.read_events(one)
+        events.extend(got)
+        skipped += bad
+    return events, skipped
+
+
 def port_from(env=None):
     env = os.environ if env is None else env
     port = int(env.get("PORT", ""))
@@ -109,14 +157,14 @@ def handle(method, target, headers, body, path, verifier):
     if not allowed:
         return 401, {"error": "unauthorized"}, {}
     if route == "/api/ledger":
-        events, skipped = ledger.read_events(path)
+        events, skipped = _read_all(path)
         runs = ledger.fold(events)["runs"]
         return 200, {"runs": list(reversed(runs)), "skipped": skipped}, {}
     if route.startswith("/api/ledger/"):
         task = _task_id(route[len("/api/ledger/"):])
         if task is None:
             return 404, {"error": "not_found"}, {}
-        events, skipped = ledger.read_events(path)
+        events, skipped = _read_all(path)
         runs = [r for r in ledger.fold(events)["runs"] if r["task_id"] == task]
         if not runs:
             return 404, {"error": "not_found"}, {}
@@ -125,6 +173,7 @@ def handle(method, target, headers, body, path, verifier):
 
 
 def make_server(port, path, verifier):
+    # path: a str, a list of paths, or a callable returning either (called on every request).
     class Handler(http.server.BaseHTTPRequestHandler):
         def _refuse(self, status, error):
             data = json.dumps({"error": error}).encode("utf-8")
@@ -150,7 +199,8 @@ def make_server(port, path, verifier):
                 if int(length) > MAX_BODY:
                     return self._refuse(413, "body_too_large")
                 body = self.rfile.read(int(length))
-            status, payload, extra = handle(self.command, self.path, self.headers, body, path, verifier)
+            where = path() if callable(path) else path
+            status, payload, extra = handle(self.command, self.path, self.headers, body, where, verifier)
             data = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -176,7 +226,7 @@ def make_server(port, path, verifier):
 
 
 def main():
-    server = make_server(port_from(), ledger_path(), default_verifier())
+    server = make_server(port_from(), ledger_paths, default_verifier())
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -455,5 +455,149 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 401)
 
 
+class LedgerPathsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "crew")
+        self.data = os.path.join(self.home, "apps", "crosscheck", "data")
+        os.makedirs(self.data)
+        self.env = {"KIROCREW_HOME": self.home, "KIROCREW_APP_NAME": "crosscheck"}
+
+    def listing(self, text):
+        with open(os.path.join(self.data, "ledgers.txt"), "w") as fh:
+            fh.write(text)
+
+    def test_explicit_env_wins_over_the_listing(self):
+        self.listing("/a/ledger.jsonl\n")
+        self.env["CROSSCHECK_LEDGER"] = "/x/l.jsonl"
+        self.assertEqual(backend.ledger_paths(self.env), ["/x/l.jsonl"])
+
+    def test_empty_explicit_env_is_ignored(self):
+        self.listing("/a/ledger.jsonl\n")
+        self.env["CROSSCHECK_LEDGER"] = ""
+        self.assertEqual(backend.ledger_paths(self.env), ["/a/ledger.jsonl"])
+
+    def test_listing_is_used_in_order(self):
+        self.listing("/a/ledger.jsonl\n/b/ledger.jsonl\n")
+        self.assertEqual(backend.ledger_paths(self.env), ["/a/ledger.jsonl", "/b/ledger.jsonl"])
+
+    def test_default_when_nothing_else(self):
+        self.assertEqual(backend.ledger_paths({}), [backend.DEFAULT_LEDGER])
+        self.assertEqual(backend.ledger_paths(self.env), [backend.DEFAULT_LEDGER])
+
+    def test_default_when_listing_has_no_usable_line(self):
+        self.listing("# nothing\n\nrelative/path\n")
+        self.assertEqual(backend.ledger_paths(self.env), [backend.DEFAULT_LEDGER])
+
+    def test_comments_blanks_and_relative_paths_are_skipped(self):
+        self.listing("# note\n\n   \nrel/ledger.jsonl\n  /a/l.jsonl  \n#/b/l.jsonl\n/c/l.jsonl")
+        self.assertEqual(backend.ledger_paths(self.env), ["/a/l.jsonl", "/c/l.jsonl"])
+
+    def test_at_most_50_paths(self):
+        self.listing("".join("/r/%d/l.jsonl\n" % i for i in range(80)))
+        paths = backend.ledger_paths(self.env)
+        self.assertEqual(len(paths), 50)
+        self.assertEqual(paths[-1], "/r/49/l.jsonl")
+
+    def test_file_is_capped_at_64_kib(self):
+        line = "/r/" + "x" * 1000 + "/l.jsonl\n"
+        self.listing(line * 100)
+        paths = backend.ledger_paths(self.env)
+        self.assertLessEqual(len(paths) * len(line), 64 * 1024)
+        self.assertGreater(len(paths), 0)
+
+    def test_bad_app_names_fall_back_to_the_default(self):
+        self.listing("/a/l.jsonl\n")
+        for name in ("a/b", "..", ".", "", "x" * 65, "a b"):
+            self.env["KIROCREW_APP_NAME"] = name
+            self.assertEqual(backend.ledger_paths(self.env), [backend.DEFAULT_LEDGER], name)
+
+    def test_listing_is_read_on_every_call(self):
+        self.listing("/a/l.jsonl\n")
+        self.assertEqual(backend.ledger_paths(self.env), ["/a/l.jsonl"])
+        self.listing("/a/l.jsonl\n/b/l.jsonl\n")
+        self.assertEqual(backend.ledger_paths(self.env), ["/a/l.jsonl", "/b/l.jsonl"])
+
+    def test_ledger_path_is_unchanged(self):
+        self.listing("/a/l.jsonl\n")
+        self.assertEqual(backend.ledger_path(self.env), backend.DEFAULT_LEDGER)
+        self.assertEqual(backend.ledger_path({"CROSSCHECK_LEDGER": "/z"}), "/z")
+
+
+class MultiLedgerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def call(self, paths, target="/api/ledger"):
+        return backend.handle("GET", target, {}, b"", paths, accept)
+
+    def test_runs_from_two_files_are_merged(self):
+        one = os.path.join(self.tmp, "a", "ledger.jsonl")
+        two = os.path.join(self.tmp, "b", "ledger.jsonl")
+        ledger.append(one, ev("run_started", "r1", "1.1"))
+        ledger.append(two, ev("run_started", "r2", "2.1"))
+        status, payload, _ = self.call([one, two])
+        self.assertEqual(status, 200)
+        self.assertEqual([r["run_id"] for r in payload["runs"]], ["r2", "r1"])
+        status, payload, _ = self.call([one, two], "/api/ledger/2.1")
+        self.assertEqual(status, 200)
+        self.assertEqual([r["run_id"] for r in payload["runs"]], ["r2"])
+
+    def test_skipped_lines_are_summed(self):
+        one = os.path.join(self.tmp, "a.jsonl")
+        two = os.path.join(self.tmp, "b.jsonl")
+        for path in (one, two):
+            with open(path, "w") as fh:
+                fh.write("not json\n")
+        self.assertEqual(self.call([one, two])[1]["skipped"], 2)
+
+    def test_a_list_of_missing_files_gives_the_empty_result(self):
+        missing = [os.path.join(self.tmp, "no", "a.jsonl"), os.path.join(self.tmp, "no", "b.jsonl")]
+        status, payload, _ = self.call(missing)
+        self.assertEqual((status, payload), (200, {"runs": [], "skipped": 0}))
+
+    def test_a_missing_file_does_not_hide_a_present_one(self):
+        one = os.path.join(self.tmp, "a.jsonl")
+        ledger.append(one, ev("run_started", "r1", "1.1"))
+        payload = self.call([os.path.join(self.tmp, "gone.jsonl"), one])[1]
+        self.assertEqual([r["run_id"] for r in payload["runs"]], ["r1"])
+
+    def test_a_new_listed_path_shows_up_between_two_calls(self):
+        data = os.path.join(self.tmp, "crew", "apps", "crosscheck", "data")
+        os.makedirs(data)
+        env = {"KIROCREW_HOME": os.path.join(self.tmp, "crew"), "KIROCREW_APP_NAME": "crosscheck"}
+        one = os.path.join(self.tmp, "a.jsonl")
+        two = os.path.join(self.tmp, "b.jsonl")
+        ledger.append(one, ev("run_started", "r1", "1.1"))
+        ledger.append(two, ev("run_started", "r2", "2.1"))
+        listing = os.path.join(data, "ledgers.txt")
+        with open(listing, "w") as fh:
+            fh.write(one + "\n")
+        self.assertEqual(len(self.call(backend.ledger_paths(env))[1]["runs"]), 1)
+        with open(listing, "a") as fh:
+            fh.write(two + "\n")
+        self.assertEqual(len(self.call(backend.ledger_paths(env))[1]["runs"]), 2)
+
+    def test_the_server_resolves_paths_on_every_request(self):
+        one = os.path.join(self.tmp, "a.jsonl")
+        two = os.path.join(self.tmp, "b.jsonl")
+        ledger.append(one, ev("run_started", "r1", "1.1"))
+        ledger.append(two, ev("run_started", "r2", "2.1"))
+        current = [one]
+        server = backend.make_server(0, lambda: list(current), accept)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:%d/api/ledger" % server.server_address[1]
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            self.assertEqual(len(json.load(resp)["runs"]), 1)
+        current.append(two)
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            self.assertEqual(len(json.load(resp)["runs"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
