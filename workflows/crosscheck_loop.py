@@ -52,6 +52,27 @@ def to_json(value):
     return "".join(out)
 
 
+def diff_stats(diff):
+    """(files, lines added, lines removed) from diff text. The header lines of each file, up to its
+    first @@ line, are not counted, so a removed line that starts with two dashes still counts."""
+    files = 0
+    added = 0
+    removed = 0
+    in_header = False
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            files = files + 1
+            in_header = True
+        elif in_header:
+            if line.startswith("@@"):
+                in_header = False
+        elif line.startswith("+"):
+            added = added + 1
+        elif line.startswith("-"):
+            removed = removed + 1
+    return files, added, removed
+
+
 def end(outcome, reason):
     return RuntimeError(outcome + "|" + str(reason))
 
@@ -131,15 +152,39 @@ async def work_step(st, step, prompt, label):
         await step_event(st, step, "kiro", "failed", reason)
         raise end("failed", reason)
     await step_event(st, step, "kiro", "ok")
+    await guard_events(st, step, text)
     return text
+
+
+GUARD_MARK = "GUARD DENIED:"
+
+
+async def guard_events(st, step, text):
+    """When a worker reports a guard denial, append one guard event per reported line.
+
+    A worker reports one as a line "GUARD DENIED: <rule> | <command>". The ledger only holds what
+    workers report, so it can miss a denial they did not mention."""
+    for line in str(text).splitlines():
+        line = line.strip()
+        if not line.startswith(GUARD_MARK):
+            continue
+        parts = line[len(GUARD_MARK):].split("|", 1)
+        rule = parts[0].strip()
+        command = parts[1].strip() if len(parts) == 2 else ""
+        await event(st, "guard", {"step": step, "round": st["round"], "decision": "blocked",
+                                  "rule": rule or None, "command": command or None})
+
+
+GUARD_NOTE = ("If the guard denies one of your tool calls, say so in your reply on its own line: "
+              "GUARD DENIED: <rule> | <the command>. Do not work around the guard.\n\n")
 
 
 def build_prompt(task):
     return ("Build this spec task in the repo you are working in. Follow the repo's steering and "
             "AGENTS.md. Write the tests first, see them fail, then write the code until they pass. "
             "Do not run git commit, push, reset or switch branches. Do not tick the task in tasks.md: "
-            "Crosscheck ticks it after a person approves.\n\n"
-            "=== TASK ===\n" + task["text"] + "\n\n"
+            "Crosscheck ticks it after a person approves.\n" + GUARD_NOTE
+            + "=== TASK ===\n" + task["text"] + "\n\n"
             "=== CITED REQUIREMENTS ===\n" + task["requirement_text"] + "\n")
 
 
@@ -151,8 +196,8 @@ def fix_prompt(task, gate, findings):
         why = "The reviewer asked for changes. Its findings:\n" + findings
     return ("This is the one fix round for this task. Write a failing test first that shows the "
             "problem, then change the code until it passes. Do not run git commit, push, reset or "
-            "switch branches. Do not tick the spec.\n\n"
-            "=== TASK ===\n" + task["text"] + "\n\n"
+            "switch branches. Do not tick the spec.\n" + GUARD_NOTE
+            + "=== TASK ===\n" + task["text"] + "\n\n"
             "=== WHAT TO FIX ===\n" + why + "\n")
 
 
@@ -239,9 +284,14 @@ async def loop(st):
         gstatus = "ok" if gate["status"] == "passed" else "failed"
         if gate["status"] == "error":
             gstatus = "error"
-        await step_event(st, "gate", "script", gstatus, gate.get("reason"),
-                         {"check_command": check_command, "exit_code": gate.get("exit_code"),
-                          "output_tail": gate.get("output_tail", "")})
+        gate_extra = {"check_command": check_command, "exit_code": gate.get("exit_code"),
+                      "output_tail": gate.get("output_tail", "")}
+        if isinstance(gate.get("diff"), str) and gate["status"] != "error":
+            stats = diff_stats(gate["diff"])
+            gate_extra["diff_files"] = stats[0]
+            gate_extra["lines_added"] = stats[1]
+            gate_extra["lines_removed"] = stats[2]
+        await step_event(st, "gate", "script", gstatus, gate.get("reason"), gate_extra)
         if gate["status"] == "error":
             raise end("failed", "gate_error")
         verdict = None

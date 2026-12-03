@@ -12,7 +12,8 @@ import re
 import time
 
 SCHEMA = 1
-KINDS = ("run_started", "step", "approval", "run_finished", "credits")
+KINDS = ("run_started", "step", "approval", "run_finished", "credits", "guard")
+GUARD_DECISIONS = ("allowed", "blocked")
 TEXT_LIMIT = 4000
 SHORT_LIMIT = 300
 MAX_IDS = 50
@@ -26,6 +27,9 @@ FIELDS = {
     "credits": "num", "session_key": "short", "reason": "short", "command": "short",
     "exit_code": "int", "output_tail": "text", "verdict": "short", "findings": "text",
     "requirement_ids": "ids", "decision": "short", "by": "short", "outcome": "short",
+    # IAC-733: a run label, a guard event's rule, and the diff numbers of a gate step.
+    "label": "short", "rule": "short", "diff_files": "count", "lines_added": "count",
+    "lines_removed": "count",
 }
 
 _SECRETS = [
@@ -90,8 +94,14 @@ def _required_ok(event):
     if kind == "approval":
         return _is_str(event.get("decision"))
     if kind == "run_finished":
-        return _is_str(event.get("outcome"))
+        return _is_str(event.get("outcome")) and _optional_credits_ok(event)
+    if kind == "guard":
+        return _is_str(event.get("step")) and event.get("decision") in GUARD_DECISIONS
     return True
+
+
+def _optional_credits_ok(event):
+    return "credits" not in event or event["credits"] is None or _credits_ok(event["credits"])
 
 
 def _value(kind, value):
@@ -101,6 +111,8 @@ def _value(kind, value):
         return redact(value, TEXT_LIMIT)
     if kind == "int":
         return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if kind == "count":
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
     if kind == "num":
         return value if _is_num(value) else None
     if not isinstance(value, list):
@@ -188,11 +200,59 @@ def read_events(path):
 _RUN_KEYS = ("spec", "task_title", "branch", "reviewer", "check_command")
 _STEP_KEYS = ("step", "round", "harness", "model", "status", "started_at", "ended_at", "credits",
               "session_key", "reason", "command", "check_command", "exit_code", "output_tail",
-              "verdict", "findings", "requirement_ids", "ts")
+              "verdict", "findings", "requirement_ids", "ts", "diff_files", "lines_added",
+              "lines_removed")
+
+_RAN = re.compile(r"\bRan (\d+) tests?\b")
+_FAILED = re.compile(r"\bFAILED\s*\(([^)]*)\)")
+_OK = re.compile(r"\bOK\b")
+_COUNT = re.compile(r"\b(failures|errors)=(\d+)")
+
+# Outcome -> chip tone. Anything else (rejected, no_open_task, wrong_branch) is neutral.
+_TONES = {"approved": "green", "passed": "green", "needs_human": "amber", "failed": "red"}
+
+
+def parse_test_counts(output_tail):
+    """Parse a unittest summary from a gate output tail: {"ran", "result", "failures", "errors"}
+    or None when no "Ran N tests" line is there. result is "ok", "failed" or None."""
+    if not isinstance(output_tail, str):
+        return None
+    ran = None
+    for ran in _RAN.finditer(output_tail):
+        pass
+    if ran is None:
+        return None
+    rest = output_tail[ran.end():]
+    failed = _FAILED.search(rest)
+    counts = {"failures": 0, "errors": 0}
+    if failed:
+        for name, num in _COUNT.findall(failed.group(1)):
+            counts[name] = int(num)
+        result = "failed"
+    else:
+        result = "ok" if _OK.search(rest) else None
+    return {"ran": int(ran.group(1)), "result": result, "failures": counts["failures"],
+            "errors": counts["errors"]}
+
+
+
+def _state(run):
+    """(state, tone) for a run: its outcome when finished, else awaiting approval or in progress."""
+    outcome = run["outcome"]
+    if outcome:
+        return outcome, _TONES.get(outcome, "neutral")
+    verdict = run["verdict"]
+    if verdict and verdict.get("verdict") == "PASS":
+        return "awaiting approval", "neutral"
+    return "in progress", "neutral"
 
 
 def fold(events, skipped=0):
-    """One view per run, in first-seen order: {"runs": [...], "skipped": n}."""
+    """One view per run, in first-seen order: {"runs": [...], "skipped": n}.
+
+    Beyond the ledger fields, each run carries what the dashboard needs, all derived here so the
+    backend stays read only: label, run_credits, state and tone (the chip), diff (the latest gate's
+    diff numbers, or None), guard (the run's guard events) and tests on each gate step."""
     runs, by_id = [], {}
     for ev in events:
         run = by_id.get(ev["run_id"])
@@ -201,7 +261,8 @@ def fold(events, skipped=0):
         if run is None:
             run = {"run_id": ev["run_id"], "task_id": ev["task_id"], "steps": [], "gate": None,
                    "verdict": None, "approval": None, "outcome": None, "reason": None,
-                   "credits": None}
+                   "credits": None, "label": None, "run_credits": None, "guard": [],
+                   "diff": None, "state": None, "tone": None}
             for key in _RUN_KEYS:
                 run[key] = None
             by_id[ev["run_id"]] = run
@@ -210,6 +271,7 @@ def fold(events, skipped=0):
         if kind == "run_started":
             for key in _RUN_KEYS:
                 run[key] = ev.get(key)
+            run["label"] = ev.get("label")
             run["started_at"] = ev.get("ts")
         elif kind == "step":
             run["steps"].append({k: ev.get(k) for k in _STEP_KEYS})
@@ -220,9 +282,14 @@ def fold(events, skipped=0):
                     break
         elif kind == "approval":
             run["approval"] = {"decision": ev.get("decision"), "by": ev.get("by"), "ts": ev.get("ts")}
+        elif kind == "guard":
+            run["guard"].append({k: ev.get(k) for k in ("step", "round", "decision", "rule", "command",
+                                                        "ts")})
         elif kind == "run_finished":
             run["outcome"] = ev.get("outcome")
             run["reason"] = ev.get("reason")
+            if _is_num(ev.get("credits")):
+                run["run_credits"] = ev["credits"]
     for run in runs:
         current = None
         for st in run["steps"]:
@@ -232,11 +299,21 @@ def fold(events, skipped=0):
                     run["verdict"] = None  # a new round started: the old verdict is not the last round's
                 current = rnd
             if st["step"] == "gate":
+                st["tests"] = parse_test_counts(st["output_tail"])
                 run["gate"] = {k: st[k] for k in ("round", "status", "check_command", "exit_code",
                                                   "output_tail", "reason")}
+                run["gate"]["tests"] = st["tests"]
+                run["diff"] = None
+                if st["diff_files"] is not None and st["lines_added"] is not None \
+                        and st["lines_removed"] is not None:
+                    run["diff"] = {"files": st["diff_files"], "added": st["lines_added"],
+                                   "removed": st["lines_removed"]}
             elif st["step"] == "review":
                 run["verdict"] = {k: st[k] for k in ("round", "status", "verdict", "findings",
                                                      "requirement_ids", "harness", "model")}
         given = [st["credits"] for st in run["steps"] if st["credits"] is not None]
+        if run["run_credits"] is not None:
+            given.append(run["run_credits"])
         run["credits"] = sum(given) if given else None
+        run["state"], run["tone"] = _state(run)
     return {"runs": runs, "skipped": skipped}

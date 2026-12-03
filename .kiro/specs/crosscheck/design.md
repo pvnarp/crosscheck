@@ -281,11 +281,15 @@ One JSON object per line in `<repo>/.crosscheck/ledger.jsonl`. Common fields: `s
 
 | `kind` | Extra fields |
 | --- | --- |
-| `run_started` | `spec`, `task_title`, `branch`, `reviewer`, `check_command` |
+| `run_started` | `spec`, `task_title`, `branch`, `reviewer`, `check_command`, optional `label` (IAC-733) |
 | `step` | `step` (`build`, `gate`, `review`, `fix`, `overhead`), `round`, `harness` (`kiro`, `codex`, `claude`, `script`), `model` (string or null), `status` (`ok`, `failed`, `error`, `skipped`, `no_verdict`), `started_at`, `ended_at`, `credits` (number or null), `session_key` (string or null), plus for gate: `check_command`, `exit_code`, `output_tail`, and for review: `verdict`, `findings`, `requirement_ids`, `reason` |
 | `approval` | `decision` (`approved`, `rejected`), `by` (`human`) |
 | `credits` | `step`, `round`, `credits` (later reading that overrides the step's value) |
-| `run_finished` | `outcome` (`approved`, `rejected`, `needs_human`, `failed`, `no_open_task`, `wrong_branch`), `reason` |
+| `run_finished` | `outcome` (`approved`, `rejected`, `needs_human`, `failed`, `no_open_task`, `wrong_branch`), `reason`, optional `credits` (a run-level reading, IAC-733) |
+| `guard` (IAC-733) | `step`, `round`, `decision` (`allowed`, `blocked`), `rule`, `command` (short, redacted). Written through `ledger-append` by whoever sees a worker report a guard denial (the conductor, or the workflow from a worker reply line `GUARD DENIED: <rule> \| <command>`). The guard script is unchanged, so these events are only as complete as the workers' reports |
+
+A gate `step` line also carries `diff_files`, `lines_added` and `lines_removed` (IAC-733), counted by the
+workflow from the diff the gate command returned (lines starting `+` or `-` after a file's first `@@`).
 
 `harness` and `model` are the values requested for the step. The page labels them "requested" unless a
 documented read of Crew's session tree (not found in the docs read for this spec) supplies the observed one.
@@ -293,6 +297,23 @@ documented read of Crew's session tree (not found in the docs read for this spec
 `ledger.fold(lines)` returns per-task views: steps in order (credits overridden by later `credits` lines),
 gate and verdict of the last round, approval, outcome and total credits (sum of non-null). It skips lines
 that fail to parse and reports a `skipped` count.
+
+Dashboard fields (IAC-733), all derived in `fold` so the backend stays read only and old ledgers still fold
+(a missing field gives `None`, which the page shows as "not recorded"):
+
+- `label`: the optional `run_started` `label`. The page shows `label` when present, else `run_id`.
+- `state` and `tone`: the outcome and its chip colour. `approved` and `passed` are green, `needs_human` amber,
+  `failed` red, any other outcome neutral. With no `run_finished` line the state is "awaiting approval" when
+  the last review verdict is `PASS`, else "in progress", both neutral. The run that paused at the approval
+  step with no `run_finished` line is the awaiting case, not a writer bug.
+- `credits`: the sum of the known step credits plus `run_credits` (the `run_finished` `credits`), `None` when
+  nothing is known (Crew 0.14.1 gives no per-step figure).
+- `diff`: `{files, added, removed}` from the latest gate step that has `diff_files`, `lines_added` and
+  `lines_removed`, else `None`.
+- `tests` on each gate step and on `gate`: `parse_test_counts(output_tail)` reads "Ran N tests" and `OK` or
+  `FAILED (failures=, errors=)` and returns `{ran, result, failures, errors}`, or `None` (the page then shows the
+  exit code only).
+- `guard`: the run's `guard` events in order.
 
 `redact(text)` truncates to 4000 characters and replaces credential-shaped substrings (an `Authorization:`
 or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex runs after `key`, `token`,
@@ -332,11 +353,19 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
   list exists because Crew passes no app-specific environment to the backend, and the loop writes the ledger
   in each target repo (`<target repo>/.crosscheck/ledger.jsonl`), not in the installed app. The events of all
   files are concatenated in order and folded together; a missing file adds nothing (IAC-732).
-- `ui/index.mjs` default-exports a React component that uses `useAppApi` from `@kirocrew/app-sdk`, as the
-  App Kit's getting-started page shows. It is written with `React.createElement` so there is no build step
-  and no npm dependency. It lists tasks newest first and opens one task into a steps table. Whether the host
-  accepts a hand-written module at `ui.entry` is checked when the page is installed, and the fallback is the
-  App Kit's Vite scaffold, which would add dev dependencies and needs an owner decision.
+- `ui/index.mjs` default-exports a React component written with `createElement` from the host-provided
+  `"react"`, so there is no build step and no npm dependency. Whether the host accepts a hand-written module at
+  `ui.entry` is checked when the page is installed, and the fallback is the App Kit's Vite scaffold, which
+  would add dev dependencies and needs an owner decision.
+  (IAC-733) The page is a run dashboard: it fetches `/api/ledger` once and draws one card per run (newest
+  first). The card header is a button with `aria-expanded` that opens a timeline (builder, gate with test
+  counts, reviewer verdict with its findings verbatim in a `pre` block, fix round, final outcome and
+  approval), then the run's guard events. The always visible line shows task, branch, diff summary, gate,
+  verdict and guard counts. Styling is one `<style>` element made by the module, with the accent colour as a
+  CSS variable (`#7c3aed` light, a lighter tone of the same hue in dark) and `prefers-color-scheme` for dark.
+  Chips carry text. No image, font or remote asset is loaded. A unit test parses the palettes from the module
+  text and checks 4.5:1 contrast for each text and background pair in both schemes. The render itself is not
+  covered by an automated test.
 - `.crosscheck/` and `.claude/settings.local.json` are added to `.gitignore`. `.kiro/` is never ignored.
 
 ## Install
