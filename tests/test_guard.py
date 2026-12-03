@@ -1077,6 +1077,79 @@ class GlobExpansionTest(Base):
         self.assertFalse(allow)
         self.assertIn("too many to check", reason)
 
+    def make_wide(self, names=("a", "b", "c"), count=20):
+        for name in names:
+            os.makedirs(os.path.join(self.root, name))
+            for i in range(count):
+                open(os.path.join(self.root, name, "f%d" % i), "w").close()
+
+    def test_entry_budget_is_shared_across_operands(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 30, create=True):
+            self.allow(sh("cat a/*"))
+            allow, reason = self.decide(sh("cat a/* b/*"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_entry_budget_is_shared_across_segments_and_nested_analysis(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 30, create=True):
+            for c in ["cat a/*; cat b/*", "echo $(cat a/*) $(cat b/*)", "cat a/* && bash -c 'cat b/*'",
+                      "(cat a/*) | cat b/*"]:
+                with self.subTest(c=c):
+                    allow, reason = self.decide(sh(c))
+                    self.assertFalse(allow)
+                    self.assertIn("too many to check", reason)
+
+    def test_time_budget_is_shared_across_operands(self):
+        self.make_wide(("a", "b"), 2)
+
+        class Clock:
+            now = 0.0
+
+            @classmethod
+            def monotonic(cls):
+                cls.now += 0.6
+                return cls.now
+
+        self.allow(sh("cat a/*"))
+        Clock.now = 0.0
+        with mock.patch.object(guard, "time", Clock):
+            self.allow(sh("cat a/*"))
+            Clock.now = 0.0
+            allow, reason = self.decide(sh("cat a/* b/*"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_git_write_denied_before_any_glob_expansion(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 0, create=True):
+            allow, reason = self.decide(sh("cat a/* b/*; git push"))
+            self.assertFalse(allow)
+            self.assertIn("git write", reason)
+            self.assertNotIn("too many", reason)
+
+    def test_outside_write_denied_before_any_glob_expansion(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 0, create=True):
+            allow, reason = self.decide(sh("cat a/* > /tmp/x"))
+        self.assertFalse(allow)
+        self.assertIn("write outside repo", reason)
+
+    def test_posix_class_operand_denied(self):
+        kiro, _ = self.make_signin()
+        os.symlink(kiro, os.path.join(self.root, "cache"))
+        for c in ["cat ca[[:alpha:]]*/fake.json", "cat docs/[[:upper:]]*.md", "cat a[[=b=]]c",
+                  "cat a[[.hyphen.]]c", "cat a[![:digit:]]"]:
+            with self.subTest(c=c):
+                allow, reason = self.decide(sh(c))
+                self.assertFalse(allow)
+                self.assertIn("character class", reason)
+
+    def test_plain_bracket_expression_still_allowed(self):
+        self.make_signin()
+        self.allow(sh("ls [a-z]* [!x]y []]z"))
+
     def test_walk_within_budget_allowed(self):
         os.makedirs(os.path.join(self.root, "sub"))
         with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 100, create=True):

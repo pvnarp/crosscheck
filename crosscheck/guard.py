@@ -17,7 +17,13 @@ goes through the real folder a wildcard matched, a dot name matches only a dot p
 recursive). Each match gets the same checks, so `ca*/fake.json`, `ca*/../kiro-cli/x` and `cached-*` are
 denied when they reach a sign-in file. More than 1000 matches, more than 20000 directory entries listed or
 more than 2 seconds of expansion is denied (Crew's default spec hook timeout is 30 seconds, and a call goes
-through when a spec hook times out). A pattern that cannot be expanded keeps the earlier decision.
+through when a spec hook times out). One budget covers the whole guard call, every operand, segment and nested
+shell together. Expansion runs only in a second pass, after every other check (git writes, sign-in literals,
+writes outside the repo) has passed, so a trailing `git push` is denied without any expansion. A pattern that
+cannot be expanded keeps the earlier decision.
+Accepted cost (IAC-720 round 6): fnmatch does not model POSIX bracket syntax, so an operand holding a
+character class `[[:alpha:]]`, an equivalence class `[[=a=]]` or a collating symbol `[[.x.]]` is denied, fail
+closed. That also denies benign uses such as `cat docs/[[:upper:]]*.md`.
 Accepted limit (owner decision, IAC-720 P3): the agent hook paths in the agent specs are single quoted, so an
 install path that itself holds a single quote can break out of the quotes. Crew computes {APP_ROOT} and
 {APP_DATA} from the app name (~/.kiro/crew/apps/crosscheck), so an agent cannot choose that path.
@@ -76,6 +82,7 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SAFE_REDIRECT_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
 CLUSTER_RE = re.compile(r"^-[A-Za-z]+$")
 GLOB_CHARS = "*?["
+POSIX_CLASS_RE = re.compile(r"\[[!^]?\]?[^\]]*\[[:=.]")
 MAX_GLOB_MATCHES = 1000
 # Expansion budgets. Crew's default spec hook timeout is 30 seconds (HOOK_TIMEOUT_DEFAULT in kiro_crew
 # hooks.py, max 300) and the agent files set none. Past either budget the guard denies, well before the
@@ -145,6 +152,17 @@ class _Ctx:
         self.ignore_case = _case_insensitive_fs(home or self.root)
         self.branch = branch
         self.base = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else self.root
+        # One expansion budget per guard call, shared by every glob in it. Glob expansion is off until the
+        # cheap checks have passed (see _decide), and the clock starts when it is switched on.
+        self.expand = False
+        self.deadline = None
+        self.visited = 0
+        self.max_entries = MAX_GLOB_ENTRIES
+        self.seconds = GLOB_SECONDS
+
+    def start_expansion(self):
+        self.expand = True
+        self.deadline = time.monotonic() + self.seconds
 
     def fold(self, text):
         return fold_text(text) if self.ignore_case else text
@@ -250,23 +268,22 @@ def _same_file_as_signin(path, ctx, literal=False):
         probe = parent
 
 
-def _expand_operand(operand, base):
+def _expand_operand(operand, base, ctx):
     """Expand a glob operand the way the shell does, component by component, and return the matches.
 
     operand is the original text (never normalized). A relative operand starts at base, which stays
     literal: a glob character in the base folder is not a pattern. A `..` component is kept as a name, so
     the filesystem resolves it through the real, possibly symlinked, folder a wildcard matched. A dot name
     matches only a pattern part that starts with a dot, and ** acts as *. Each entry listed counts against
-    MAX_GLOB_ENTRIES and the whole expansion against GLOB_SECONDS; more than MAX_GLOB_MATCHES matches or
-    either budget spent is denied (fail closed). A folder that cannot be listed is skipped.
+    one budget for the whole guard call (ctx: MAX_GLOB_ENTRIES entries and GLOB_SECONDS seconds, shared by
+    every operand, segment and nested shell); more than MAX_GLOB_MATCHES matches or the budget spent is
+    denied (fail closed). A folder that cannot be listed is skipped.
     """
     shown = operand if os.path.isabs(operand) else os.path.join(base or "", operand)
-    deadline = time.monotonic() + GLOB_SECONDS
-    visited = 0
 
     def too_many():
-        return _Malformed("the glob %s needs more than %d directory entries or %s seconds to expand, "
-                          "too many to check" % (shown, MAX_GLOB_ENTRIES, GLOB_SECONDS))
+        return _Malformed("the globs in this command need more than %d directory entries or %s seconds to "
+                          "expand (at %s), too many to check" % (ctx.max_entries, ctx.seconds, shown))
 
     parts = [p for p in operand.split("/") if p not in ("", ".")]
     frontier = ["/" if os.path.isabs(operand) else (base or ".")]
@@ -283,8 +300,8 @@ def _expand_operand(operand, base):
                 continue
             with entries:
                 for entry in entries:
-                    visited += 1
-                    if visited > MAX_GLOB_ENTRIES or time.monotonic() > deadline:
+                    ctx.visited += 1
+                    if ctx.visited > ctx.max_entries or time.monotonic() > ctx.deadline:
                         raise too_many()
                     name = entry.name
                     if name.startswith(".") and not part.startswith("."):
@@ -309,9 +326,9 @@ def _glob_matches_signin(operand, base, ctx):
 
     A pattern that cannot be expanded keeps the earlier decision.
     """
-    if "\0" in operand or (base and "\0" in base):
+    if "\0" in operand or (base and "\0" in base) or not ctx.expand:
         return False
-    for match in _expand_operand(operand, base):
+    for match in _expand_operand(operand, base, ctx):
         if _same_file_as_signin(match, ctx, literal=True):
             return True
         folded = {ctx.fold(os.path.normpath(match)), ctx.fold(os.path.realpath(match))}
@@ -328,6 +345,9 @@ def _signin_path(operand, ctx, base=None):
     it is expanded or probed: `..` after a symlink goes through the real folder, as the shell does.
     """
     has_glob = any(ch in operand for ch in GLOB_CHARS)
+    if has_glob and POSIX_CLASS_RE.search(operand):
+        raise _Malformed("the operand %s has a POSIX character class or collating bracket expression "
+                         "([:, [= or [.), which the guard cannot expand, so it is denied" % operand)
     full = operand if os.path.isabs(operand) else os.path.join(base or "", operand)
     lit = _literal_prefix(operand)
     lit_full = lit if os.path.isabs(lit) else os.path.join(base or "", lit)
@@ -1207,6 +1227,17 @@ def _decide(event, root, home, current_branch, extra_roots=()):
     if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
         raise _Malformed("the event cwd is not a usable path")
     ctx = _Ctx(root, home, current_branch, event.get("cwd"), extra_roots)
+    # Two passes. The first runs every check except glob expansion (git writes, sign-in literals, writes
+    # outside the repo, for every segment). Only when nothing is denied does the second pass expand globs,
+    # under one budget for the whole call.
+    allow, reason = _check(event, name, tool_input, ctx)
+    if not allow:
+        return allow, reason
+    ctx.start_expansion()
+    return _check(event, name, tool_input, ctx)
+
+
+def _check(event, name, tool_input, ctx):
     is_shell_name = name in SHELL_TOOLS
     has_write_word = any(w in name for w in WRITE_WORDS)
     # A namespaced tool (`@server/tool`, `mcp__server__tool`) is not a write by its name alone: it is checked

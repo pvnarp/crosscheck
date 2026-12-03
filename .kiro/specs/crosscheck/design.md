@@ -170,10 +170,11 @@ Both routes read the same prompts from `crosscheck/review.py` and write the same
 
 ## The guard as a Crew hook
 
-Why a hook: Crew does not run a repo's `.kiro/hooks`. Why two attachment points: per the Crew docs, a spec
-`preToolUse` hook is run by kiro-cli itself and by Crew on KAS, but not on Claude Code or Codex, while a
-Hooks-page `PreToolUse` hook does run on a Claude Code permission request. So the guard is attached both
-ways, and spike S3 records what actually fires.
+Why a hook: Crew does not run a repo's `.kiro/hooks`. Per the Crew docs, a spec `preToolUse` hook is run by
+kiro-cli itself and by Crew on KAS, but not on Claude Code or Codex, while a Hooks-page `PreToolUse` hook does
+run on a Claude Code permission request. The final choice (owner decision, IAC-720) is per-agent
+`preToolUse` hooks on the three Crosscheck agents. The Hooks-page installer (`install_guard`) stays in the
+repo as an optional tool that the owner's setup does not use. Spike S3 records what actually fires.
 
 1. **Agent specs.** Each Crosscheck agent has `"hooks": {"preToolUse": [{"matcher": "*", "command":
    "python3 '{APP_ROOT}/crosscheck/guard.py' --root '<crosscheck checkout>' --also-root '<coldspot checkout>'"}]}`
