@@ -215,6 +215,12 @@ and say why one looks wrong.
   - [x] 9.2 Write `crosscheck/backend.py` and add `backend` to `app.json`; extend `test_manifest.py` to check
     the entry point exists.
     _Requirements: 10.4_
+  - [x] 9.2a Fix IAC-732 (bug: the page showed "No runs yet" while a run was writing ledger lines, because
+    the installed backend read a default ledger that does not exist and Crew passes no app env). Add
+    `backend.ledger_paths` (`CROSSCHECK_LEDGER`, else `<Crew home>/apps/<app>/data/ledgers.txt`, else the
+    default), let `handle` take a list of paths, resolve the paths on every request, and add tests in
+    `tests/test_backend.py` and a README note. Ticked because those tests pass.
+    _Requirements: 10.1, 10.5_
   - [ ] 9.3 Write `ui/index.mjs` (tasks newest first with outcome, gate, verdict and credits; a task view with
     steps, harness and model labelled "requested", gate tail, findings and approval; an empty state), add
     `ui.entry` to `app.json`, and list the manual check in the task: open the page with sample ledger

@@ -42,6 +42,16 @@ operand within a budget (1000 matches, 20000 directory entries, 2 seconds) and d
 The workflow needs an explicit `app_dir` argument (the absolute path of the installed Crosscheck app). The
 conductor must pass it. Without it the workflow ends `needs_human` (`app_dir_required`) before running a command.
 
+## The dashboard ledger list
+
+The Crosscheck page reads the ledgers listed in `<Crew home>/apps/crosscheck/data/ledgers.txt`, one
+absolute path per line (`#` lines and blanks are skipped, at most 50 paths), for example
+`/Users/you/Projects/my-repo/.crosscheck/ledger.jsonl`. Crew passes the backend no app settings, so this file
+is how the page finds a target repo's ledger. It is read on every request, so a new line shows without a
+restart. `CROSSCHECK_LEDGER` still wins when set. Limit: `ledger.fold` groups events by run id and not by
+task id, so two repos that both have a task `1.1` show two separate runs, each with that task id, and the task
+view for `1.1` lists both. Two files that reuse one run id would merge into one run.
+
 ## The dev container
 
 Crew runs as the native Kiro Crew app, so there is no Crew container. `compose.yaml` has one `dev`

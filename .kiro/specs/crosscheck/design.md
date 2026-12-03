@@ -324,8 +324,14 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
   `permissions.api` and `verify_proxy_request`.
 - `backend.py` uses `http.server` from the standard library, binds the assigned port on loopback, serves only
   GET, and calls `verify_proxy_request` on each request through a small adapter (`auth.py`-style function in
-  the same file) so tests inject a fake. The ledger path comes from `CROSSCHECK_LEDGER`, default
-  `<root>/.crosscheck/ledger.jsonl`, where root is the repo the module lives in.
+  the same file) so tests inject a fake. The ledger paths are resolved on every request, in this order:
+  `CROSSCHECK_LEDGER` when set and non-empty (one path); else the absolute paths listed one per line in
+  `<KIROCREW_HOME>/apps/<KIROCREW_APP_NAME>/data/ledgers.txt` (blank lines and `#` lines skipped, relative
+  paths skipped, at most 50 paths, file read up to 64 KiB, app name must match `^[A-Za-z0-9._-]{1,64}$` and
+  not be `.` or `..`); else `<root>/.crosscheck/ledger.jsonl`, where root is the repo the module lives in. The
+  list exists because Crew passes no app-specific environment to the backend, and the loop writes the ledger
+  in each target repo (`<target repo>/.crosscheck/ledger.jsonl`), not in the installed app. The events of all
+  files are concatenated in order and folded together; a missing file adds nothing (IAC-732).
 - `ui/index.mjs` default-exports a React component that uses `useAppApi` from `@kirocrew/app-sdk`, as the
   App Kit's getting-started page shows. It is written with `React.createElement` so there is no build step
   and no npm dependency. It lists tasks newest first and opens one task into a steps table. Whether the host
