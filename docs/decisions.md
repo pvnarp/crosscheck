@@ -54,6 +54,19 @@ Crosscheck must run from the Mac checkout and still work in the dev container at
   counts and fails open.
 - Sign-in checks ignore letter case when the home filesystem does (probed, never assumed on Linux).
 - The workflow requires `app_dir`; a missing one ends `needs_human` with reason `app_dir_required`.
-- The native hook is global. `--only-in-roots` (opt-in) allows a call whose session cwd is outside every root.
-  Cost: a session outside the roots is not guarded, even if it writes into a root. The owner's command is
-  `python3 /Users/pvnarp/Documents/Projects/crosscheck/crosscheck/guard.py --also-root /Users/pvnarp/Documents/Projects/hackathon-kiroween-2026 --only-in-roots`.
+- The native hook is global. `--only-in-roots --session-map PATH` (opt-in) allows a call only when Crew's
+  session map puts the session's cwd outside every root and outside any worktree of a root. The event cwd of
+  a stored hook is the gateway's and is never trusted. Cost: a brand-new session not yet in the map is guarded
+  until the map has it, and a session outside the roots is not guarded at all, even if it writes into a root.
+  The owner's command is
+  `python3 /Users/pvnarp/Documents/Projects/crosscheck/crosscheck/guard.py --also-root /Users/pvnarp/Documents/Projects/hackathon-kiroween-2026 --only-in-roots --session-map /Users/pvnarp/.kiro/crew/session_map.json`.
+
+### Review fix round 2 (IAC-720)
+
+- Scope comes from the session, not the event: see the round 1 entry above for the flag, now with
+  `--session-map`. `install_guard --only-in-roots` always adds `--session-map` (default
+  `<home>/.kiro/crew/session_map.json`), so the scope flag is never installed without its map.
+- On a case-insensitive filesystem, sign-in paths and roots fold with NFD, casefold, NFD, and an existing path
+  is also compared with `os.path.samefile` against each existing sign-in path. Case-sensitive stays exact.
+- The stop hook command is `python3 "{APP_ROOT}/crosscheck/stop_hook.py" --root "{APP_DATA}"`. Crew runs
+  hook commands with `/bin/sh -c`, so the rendered paths need shell quotes.

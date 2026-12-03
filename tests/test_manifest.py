@@ -16,7 +16,7 @@ EM = "\u2014"
 EN = "\u2013"
 # IAC-720: the owner made the root configurable, so the agent hook commands are relative to the session
 # cwd (the Crosscheck workspace) instead of the fixed /work/crosscheck path. Only the expectation changed.
-STOP_CMD = "python3 {APP_ROOT}/crosscheck/stop_hook.py --root {APP_DATA}"
+STOP_CMD = 'python3 "{APP_ROOT}/crosscheck/stop_hook.py" --root "{APP_DATA}"'
 AGENT_FILES = [
     "agents/crosscheck-builder.json",
     "agents/crosscheck-reviewer.json",

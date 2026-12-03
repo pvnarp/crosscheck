@@ -4,11 +4,23 @@ The repo root is `--root DIR`, default the repo this script lives in. `--also-ro
 more allowed repo roots, so one hook can guard sibling repos. Each must be an absolute, existing directory,
 else the guard fails closed.
 Exit 0 allows. Exit 2 denies, with a one-line reason on stderr. Any error exits 2.
-`--only-in-roots` (opt-in) allows a call without further checks when the event cwd is an existing directory
-whose realpath is outside the root and every `--also-root`. It exists because a Crew hook is global and
-cannot be scoped to one workspace. A missing, empty or unusable cwd is still guarded in full. The cost: a
-session whose cwd is outside the roots is not guarded, even if it writes into a root or runs git writes.
-On a case-insensitive filesystem, sign-in paths and the roots compare without regard to letter case.
+`--session-map PATH` (absolute): Crew's session map, a JSON object keyed by session_key whose values hold the
+session's absolute `cwd`. A stored Crew hook gets the gateway's cwd in its event, not the session's, so the
+event cwd is never trusted for scope. When the event has a string session_key found in the map with an
+absolute, existing, traversable directory cwd, that directory replaces the event cwd: it is the base for
+relative tool paths and for the scope check.
+`--only-in-roots` (opt-in) allows a call without further checks only on a positive signal: the session cwd
+from the map resolves (realpath) outside the root and every `--also-root`, and it is not a checkout or git
+worktree whose git common dir resolves inside one of them (so a Crew worker worktree of a root placed
+elsewhere stays guarded). Everything else stays guarded in full: no session_key, a key absent from the map,
+an unreadable or malformed map, a map cwd that is relative, missing, not a directory or not traversable.
+Without `--session-map` the flag never exempts. The cost: a brand-new session not yet in the map, in any
+workspace, is guarded until the map has it, and a session outside the roots is not guarded at all, even if it
+writes into a root or runs git writes.
+On a case-insensitive filesystem, sign-in paths and the roots compare after NFD, casefold, NFD (so long s,
+the Kelvin sign and NFC against NFD spellings meet). On any filesystem, a path that exists is also compared
+with each existing sign-in path by os.path.samefile, which catches hard links and any alias the filesystem
+merges.
 The shell checks are pattern based. A command built at run time can evade them.
 Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
 tool's own name. A title with spaces is judged by its first word. A shell tool call (including `Terminal`)
@@ -30,6 +42,7 @@ import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 
 if __package__ in (None, ""):
     sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,6 +92,15 @@ class _Malformed(Exception):
     pass
 
 
+def fold_text(text):
+    """Fold a path for a case-insensitive, normalization-insensitive filesystem (APFS on a Mac).
+
+    NFD, then casefold, then NFD again, so long s (U+017F), the Kelvin sign (U+212A) and NFC against NFD
+    spellings all meet. Used only when the filesystem probe says case-insensitive.
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
 def _case_insensitive_fs(path):
     """True if the filesystem holding path ignores letter case (the Mac default volume).
 
@@ -118,7 +140,7 @@ class _Ctx:
         self.base = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else self.root
 
     def fold(self, text):
-        return text.lower() if self.ignore_case else text
+        return fold_text(text) if self.ignore_case else text
 
 
 class _State:
@@ -172,9 +194,42 @@ def _signin_hit(text, ctx):
     return any(t in c for t in _signin_targets(ctx) for c in candidates)
 
 
+def _same_file_as_signin(path, ctx):
+    """True if path, or a folder above it, is the same file as an existing sign-in path (os.path.samefile).
+
+    Catches any alias the filesystem itself merges: a hard link, or a spelling the folding missed. Only
+    stats paths. A path with a glob character or a NUL is skipped.
+    """
+    if any(ch in path for ch in GLOB_CHARS) or "\0" in path:
+        return False
+    protected = []
+    for home in ctx.homes:
+        for rel in SIGNIN_RELS:
+            target = home + "/" + rel
+            if os.path.lexists(target):
+                protected.append(target)
+    if not protected:
+        return False
+    probe = path
+    while True:
+        if os.path.lexists(probe):
+            for target in protected:
+                try:
+                    if os.path.samefile(probe, target):
+                        return True
+                except OSError:
+                    continue
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return False
+        probe = parent
+
+
 def _signin_path(path, ctx):
     """True if an absolute, expanded path is, is inside, or could glob to a sign-in file."""
     path = os.path.normpath(path)
+    if _same_file_as_signin(path, ctx):
+        return True
     variants = {path}
     if not any(ch in path for ch in GLOB_CHARS):
         variants.add(os.path.realpath(path))
@@ -1118,19 +1173,87 @@ def _args_all(argv, flag):
     return out
 
 
-def _cwd_outside_roots(cwd, roots):
-    """True only if cwd is an existing directory whose realpath is outside every root.
+def _session_cwd(event, map_path):
+    """The session's workspace folder from Crew's session map, or None when it cannot be trusted.
 
-    A missing, empty, non-string or nonexistent cwd is not outside: the caller keeps guarding.
-    Comparison ignores case when the filesystem does, so another spelling of a root is still inside.
+    The map is a JSON object keyed by session_key. Its values are objects with an absolute "cwd". The
+    folder must be an absolute, existing, readable and traversable directory. Anything else gives None.
     """
-    if not isinstance(cwd, str) or not cwd.strip() or not os.path.isdir(cwd):
-        return False
-    real = os.path.realpath(cwd)
+    key = event.get("session_key")
+    if not map_path or not isinstance(key, str) or not key:
+        return None
+    try:
+        with open(map_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh, parse_constant=_reject_constant)
+    except (OSError, ValueError):
+        return None
+    entry = data.get(key) if isinstance(data, dict) else None
+    cwd = entry.get("cwd") if isinstance(entry, dict) else None
+    if not isinstance(cwd, str) or not cwd.strip() or "\0" in cwd or not os.path.isabs(cwd):
+        return None
+    try:
+        if not os.path.isdir(cwd) or not os.access(cwd, os.R_OK | os.X_OK):
+            return None
+    except (OSError, ValueError):
+        return None
+    return cwd
+
+
+def _git_common_dir(cwd):
+    """The git common dir of the checkout or worktree holding cwd, from its .git entry.
+
+    Returns (found, path). found is False when no .git entry is on the way up. path is the realpath of the
+    common dir, or None when a .git entry exists but cannot be read (the caller then keeps guarding).
+    A .git folder is its own common dir. A .git file holds `gitdir: PATH` (relative to the file's folder),
+    and that folder's `commondir` file, if present, points on to the common dir.
+    """
+    probe = os.path.realpath(cwd)
+    while True:
+        dotgit = os.path.join(probe, ".git")
+        if os.path.lexists(dotgit):
+            break
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return False, None
+        probe = parent
+    try:
+        if os.path.isdir(dotgit):
+            return True, os.path.realpath(dotgit)
+        with open(dotgit, "r", encoding="utf-8") as fh:
+            first = fh.readline().strip()
+        if not first.startswith("gitdir:") or not first[len("gitdir:"):].strip():
+            return True, None
+        gitdir = first[len("gitdir:"):].strip()
+        gitdir = os.path.realpath(os.path.join(probe, gitdir))
+        common = gitdir
+        marker = os.path.join(gitdir, "commondir")
+        if os.path.isfile(marker):
+            with open(marker, "r", encoding="utf-8") as fh:
+                rel = fh.readline().strip()
+            if not rel:
+                return True, None
+            common = os.path.realpath(os.path.join(gitdir, rel))
+        return True, common
+    except (OSError, ValueError):
+        return True, None
+
+
+def _path_in_roots(path, roots):
     real_roots = [os.path.realpath(r) for r in roots]
-    fold = (lambda s: s.lower()) if _case_insensitive_fs(real_roots[0]) else (lambda s: s)
-    real = fold(real)
-    return not any(real == fold(r) or real.startswith(fold(r).rstrip(os.sep) + os.sep) for r in real_roots)
+    fold = fold_text if _case_insensitive_fs(real_roots[0]) else (lambda s: s)
+    real = fold(os.path.realpath(path))
+    return any(real == fold(r) or real.startswith(fold(r).rstrip(os.sep) + os.sep) for r in real_roots)
+
+
+def _exempt_session(cwd, roots):
+    """True only on a positive signal: cwd is outside every root and is not a checkout or worktree whose
+    git common dir is inside a root. An unreadable .git entry is not a positive signal."""
+    if _path_in_roots(cwd, roots):
+        return False
+    found, common = _git_common_dir(cwd)
+    if found and (common is None or _path_in_roots(common, roots)):
+        return False
+    return True
 
 
 def main(argv=None, stdin=None, stderr=None):
@@ -1141,6 +1264,9 @@ def main(argv=None, stdin=None, stderr=None):
         root = _arg(argv, "--root", repo.default_root())
         extra = repo.extra_roots(_args_all(argv, "--also-root"))
         only_in_roots = "--only-in-roots" in argv
+        session_map = _arg(argv, "--session-map", None)
+        if session_map is not None and not os.path.isabs(session_map):
+            raise ValueError("--session-map must be an absolute path")
         home = _arg(argv, "--home", os.path.expanduser("~"))
         trace = _arg(argv, "--trace-keys", None)
         text = stdin.read()
@@ -1152,8 +1278,12 @@ def main(argv=None, stdin=None, stderr=None):
         if trace:
             _trace(trace, event)
         cwd = event.get("cwd")
-        if only_in_roots and _cwd_outside_roots(cwd, [root] + extra):
-            return 0
+        session_cwd = _session_cwd(event, session_map)
+        if session_cwd:
+            # The event cwd of a stored hook is the gateway's, not the session's. Use the session's.
+            event["cwd"] = cwd = session_cwd
+            if only_in_roots and _exempt_session(session_cwd, [root] + extra):
+                return 0
         found = repo.find_repo(cwd if isinstance(cwd, str) and cwd else root, root)
         allow, reason = decide(event, root, home, repo.read_branch(found), extra)
     except Exception as exc:

@@ -1,6 +1,8 @@
 """Add the Crosscheck guard to the Crew Hooks page file, idempotently.
 
 Usage: python3 -m crosscheck.install_guard [--hooks-file PATH] [--also-root DIR]... [--only-in-roots]
+       [--session-map PATH]
+--only-in-roots always adds --session-map (default <home>/.kiro/crew/session_map.json).
 """
 import json
 import os
@@ -11,20 +13,32 @@ import tempfile
 NAME = "crosscheck-guard"
 
 
-def entry(also_roots=(), only_in_roots=False):
+def default_session_map():
+    return os.path.join(os.path.expanduser("~"), ".kiro", "crew", "session_map.json")
+
+
+def entry(also_roots=(), only_in_roots=False, session_map=None):
     """The hook entry. The command holds the absolute path of the guard.py this checkout ships with (IAC-720).
 
     Each also root (an absolute, existing directory) is added as --also-root, so one hook can guard
-    sibling repos. only_in_roots adds --only-in-roots: a call whose cwd is outside every root is allowed.
+    sibling repos. only_in_roots adds --only-in-roots, which exempts a session only when the session map
+    says its cwd is outside every root. The scope needs the map, so --only-in-roots always comes with
+    --session-map: the given absolute path, else <home>/.kiro/crew/session_map.json. A session_map given
+    without only_in_roots is added too (it only changes the base for relative paths).
     """
     from crosscheck import repo
 
+    if session_map is not None and not os.path.isabs(session_map):
+        raise ValueError("--session-map must be an absolute path, got %r" % session_map)
     guard = os.path.join(os.path.dirname(os.path.realpath(__file__)), "guard.py")
     command = "python3 " + shlex.quote(guard)
     for root in repo.extra_roots(also_roots):
         command += " --also-root " + shlex.quote(root)
     if only_in_roots:
         command += " --only-in-roots"
+        session_map = session_map or default_session_map()
+    if session_map is not None:
+        command += " --session-map " + shlex.quote(session_map)
     return {
         "name": NAME,
         "event": "PreToolUse",
@@ -46,9 +60,9 @@ def default_path():
     return os.path.join(os.path.expanduser("~"), ".kiro", "crew", "hooks.json")
 
 
-def install(path, also_roots=(), only_in_roots=False):
+def install(path, also_roots=(), only_in_roots=False, session_map=None):
     """Write the entry. Raise ValueError if the file exists and is not usable, or an also root is bad."""
-    new_entry = entry(also_roots, only_in_roots)
+    new_entry = entry(also_roots, only_in_roots, session_map)
     data = {"hooks": []}
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as fh:
@@ -83,24 +97,27 @@ def main(argv=None):
     path = default_path()
     also_roots = []
     only_in_roots = False
+    session_map = None
     i = 0
     while i < len(argv):
         if argv[i] == "--only-in-roots":
             only_in_roots = True
             i += 1
-        elif argv[i] in ("--hooks-file", "--also-root"):
+        elif argv[i] in ("--hooks-file", "--also-root", "--session-map"):
             if i + 1 >= len(argv):
                 sys.stderr.write("%s needs a value\n" % argv[i])
                 return 2
             if argv[i] == "--hooks-file":
                 path = argv[i + 1]
+            elif argv[i] == "--session-map":
+                session_map = argv[i + 1]
             else:
                 also_roots.append(argv[i + 1])
             i += 2
         else:
             i += 1
     try:
-        install(path, also_roots, only_in_roots)
+        install(path, also_roots, only_in_roots, session_map)
     except (ValueError, OSError) as exc:
         sys.stderr.write("install_guard: %s. Nothing changed.\n" % exc)
         return 1

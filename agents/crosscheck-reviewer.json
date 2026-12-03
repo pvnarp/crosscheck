@@ -7,7 +7,7 @@
   "hooks": {
     "stop": [
       {
-        "command": "python3 {APP_ROOT}/crosscheck/stop_hook.py --root {APP_DATA}"
+        "command": "python3 \"{APP_ROOT}/crosscheck/stop_hook.py\" --root \"{APP_DATA}\""
       }
     ]
   }
