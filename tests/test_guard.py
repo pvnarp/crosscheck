@@ -1265,5 +1265,42 @@ class ShellShapeTest(Base):
                 self.assertIn("the read names no file", reason)
 
 
+class ShellShapeWriteTest(Base):
+    """IAC-724 round 1: a write-named call that carries a command gets the shell analysis and every write check."""
+    WRITE_NAMES = ["write", "fs_write", "Replace in File", "Creating {}"]
+
+    def ev(self, name, target=None, command="true", **extra):
+        tool_input = {"command": command, "content": "x"}
+        tool_input.update(extra)
+        if target:
+            tool_input["path"] = target
+        return {"tool_name": name, "cwd": self.root, "tool_input": tool_input}
+
+    def test_title_path_outside_with_command_denied(self):
+        self.deny({"tool_name": "Creating /tmp/outside.txt",
+                   "tool_input": {"command": "true", "content": "x"}})
+
+    def test_title_signin_path_with_command_denied(self):
+        self.deny({"tool_name": "Creating " + self.home + "/.codex/auth.json",
+                   "tool_input": {"command": "true", "content": "x"}})
+
+    def test_no_target_with_command_denied(self):
+        for name in self.WRITE_NAMES:
+            with self.subTest(name=name):
+                allow, reason = self.decide(self.ev(name.replace("{}", "")))
+                self.assertFalse(allow)
+                self.assertIn("could not read a target path", reason)
+
+    def test_write_inside_root_with_command_allowed(self):
+        for name in self.WRITE_NAMES:
+            with self.subTest(name=name):
+                self.allow(self.ev(name.replace("{}", "a.md"), self.root + "/a.md"))
+
+    def test_write_with_command_still_shell_checked(self):
+        for name in self.WRITE_NAMES:
+            with self.subTest(name=name):
+                self.deny(self.ev(name.replace("{}", "a.md"), self.root + "/a.md", command="git push origin HEAD"))
+
+
 if __name__ == "__main__":
     unittest.main()

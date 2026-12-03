@@ -28,8 +28,9 @@ Accepted limit (owner decision, IAC-720 P3): the agent hook paths in the agent s
 install path that itself holds a single quote can break out of the quotes. Crew computes {APP_ROOT} and
 {APP_DATA} from the app name (~/.kiro/crew/apps/crosscheck), so an agent cannot choose that path.
 The shell checks are pattern based. A command built at run time can evade them.
-Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
-tool's own name. A title with spaces is judged by its first word. A call whose input holds a non-empty string
+Crew hands a stored hook a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`),
+while a per-agent hook sees the kiro-cli tool name (see docs/decisions.md). A title with spaces is judged by
+its first word. A call whose input holds a non-empty string
 `command` is analysed as a shell call whatever its tool name or title (IAC-724: Crew hands a spec hook a
 KAS working-directory permission check named as a read, with the shell input). A shell tool call
 (including `Terminal`)
@@ -1176,7 +1177,8 @@ def _title_paths(event):
 def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=(), has_cmd=False):
     """Paths the tool names. Every path value must be readable; a write must name a target.
 
-    A call with a non-empty command string is a shell call (IAC-724), so it needs no path.
+    A call with a non-empty command string is a shell call (IAC-724), so a read that names no file is
+    allowed. A write still needs a target, from its input or its display title.
     """
     paths = []
     if not is_pathy:
@@ -1202,7 +1204,7 @@ def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=(), has_cmd=Fa
         raise _Malformed("the read names no file")
     if any(not p.strip() for p in paths):
         raise _Malformed("a path is empty")
-    if is_write and not paths and not has_cmd:
+    if is_write and not paths:
         # No path in the input: fall back to a path named in the display title, else deny.
         paths = list(title_paths)
         if not paths:
