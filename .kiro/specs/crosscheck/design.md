@@ -286,7 +286,7 @@ One JSON object per line in `<repo>/.crosscheck/ledger.jsonl`. Common fields: `s
 | `approval` | `decision` (`approved`, `rejected`), `by` (`human`) |
 | `credits` | `step`, `round`, `credits` (later reading that overrides the step's value) |
 | `run_finished` | `outcome` (`approved`, `rejected`, `needs_human`, `failed`, `no_open_task`, `wrong_branch`), `reason`, optional `credits` (a run-level reading, IAC-733) |
-| `guard` (IAC-733) | `step`, `round`, `decision` (`allowed`, `blocked`), `rule`, `command` (short, redacted). Written through `ledger-append` by whoever sees a worker report a guard denial (the conductor, or the workflow from a worker reply line `GUARD DENIED: <rule> \| <command>`). The guard script is unchanged, so these events are only as complete as the workers' reports |
+| `guard` (IAC-733) | `step`, `round`, `decision` (`allowed`, `blocked`), `rule`, `command` (short, redacted). Written through `ledger-append` by whoever sees a worker report a guard denial (the conductor, or the workflow from a worker reply line starting `GUARD DENIED: <rule> \| <command>`, lines that still hold the template placeholders are ignored). The workflow records at most 20 per step (the rest are counted in one log line), cuts rule to 200 and command to 300 characters, records them from any worker reply that came back before the step's own event, and treats a failed guard write as non-fatal (logged). The guard script is unchanged, so these events are only as complete as the workers' reports |
 
 A gate `step` line also carries `diff_files`, `lines_added` and `lines_removed` (IAC-733), counted by the
 workflow from the diff the gate command returned (lines starting `+` or `-` after a file's first `@@`).
@@ -317,7 +317,10 @@ Dashboard fields (IAC-733), all derived in `fold` so the backend stays read only
 
 `redact(text)` truncates to 4000 characters and replaces credential-shaped substrings (an `Authorization:`
 or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex runs after `key`, `token`,
-`secret` or `password`). Redaction is a safety net, not a guarantee, and the ledger stores no transcripts.
+`secret` or `password`). Since IAC-733 it also masks `-u user:pass` and `--user user:pass`, the values of
+`--password`, `--passwd`, `--token`, `--secret` and `--api-key` (space or `=`, any length), `scheme://user:pass@host`,
+AWS access key ids (`AKIA` or `ASIA` plus 16 characters) and Slack tokens (`xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`,
+`xoxs-`). Redaction is a safety net, not a guarantee, and the ledger stores no transcripts.
 
 ## Gate step details
 

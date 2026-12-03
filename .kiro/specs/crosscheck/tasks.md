@@ -252,7 +252,9 @@ and say why one looks wrong.
     `prefers-color-scheme`; each card header is a button with `aria-expanded`. Add the fields to
     `crosscheck/ledger.py` (append and `fold`), keep old ledgers folding, and update the conductor prompt, the
     workflow and the README. Ticked because its tests pass; the page itself is not covered by an automated
-    render test and was not opened in the Crew host.
+    render test and was not opened in the Crew host. Fix round 1 added the step model (labelled requested) and
+    the gate check command to the timeline, wider redaction, a 20 per step cap on guard events with cut text and
+    a non-fatal write, and a line start match that ignores template placeholders.
     _Requirements: 9.8, 9.9, 9.10, 10.1, 10.2, 10.5, 10.6, 10.7, 10.8, 10.9, 10.10, 10.11, 10.12_
 
 - [ ] 10. Install from the git URL

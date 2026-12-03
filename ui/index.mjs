@@ -150,10 +150,12 @@ function Step({ step, run }) {
       h("span", { className: "cc-step-name" }, stepTitle(step, run)),
       h("span", { className: "cc-muted" }, "round " + show(step.round)),
       step.harness ? h("span", { className: "cc-muted" }, show(step.harness) + " (requested)") : null,
+      step.model ? h("span", { className: "cc-muted" }, "model " + show(step.model) + " (requested)") : null,
       h("span", { className: "cc-muted" }, "status " + show(step.status)),
       isReview ? h(Chip, { tone: verdictTone(step.verdict), text: show(step.verdict) }) : null,
       h("span", { className: "cc-muted" }, creditsText(step.credits))),
     isGate ? h("div", null, gateText(step) + (step.reason ? ", reason " + step.reason : "")) : null,
+    isGate && step.check_command ? h("div", { className: "cc-muted" }, "Check command: " + step.check_command) : null,
     isGate && step.output_tail ? h("pre", { className: "cc-pre" }, step.output_tail) : null,
     isReview
       ? h("div", null,

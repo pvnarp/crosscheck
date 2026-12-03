@@ -38,6 +38,12 @@ _SECRETS = [
     (re.compile(r"\bghp_[A-Za-z0-9_]+"), "[REDACTED]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]+"), "[REDACTED]"),
     (re.compile(r"(?i)token=\S+"), "token=[REDACTED]"),
+    # IAC-733: command and rule text. The explicit flags have no minimum length.
+    (re.compile(r"(?<![\w-])(-u|--user)(\s+|=)[^\s:]+:\S+"), r"\1\2[REDACTED]"),
+    (re.compile(r"(?i)(--(?:password|passwd|token|secret|api-key))(\s+|=)(?!-)\S+"), r"\1\2[REDACTED]"),
+    (re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"), r"\1[REDACTED]@"),
+    (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\bxox[bpars]-[A-Za-z0-9-]+"), "[REDACTED]"),
     # design.md, Ledger line: an Authorization value (any scheme, or none), and a long base64 or hex
     # run (16 or more characters) after key, token, secret or password.
     (re.compile(r"(?i)(\bAuthorization\s*:\s*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?)[^\s'\"]+"),
