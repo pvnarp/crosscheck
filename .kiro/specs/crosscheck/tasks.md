@@ -239,6 +239,23 @@ and say why one looks wrong.
       approval show; (4) empty or delete the ledger and reload: an empty state, not an error; (5) put
       `<b>x</b>` in a finding and confirm it shows as literal text; (6) record what was seen in `docs/spikes.md`.
       If the host does not call `mount` with a DOM element, record the signature it passes and stop.
+  - [x] 9.4 (IAC-733) Turn the page into a run dashboard. Tests first in `tests/test_dashboard.py`, with two
+    trimmed real ledgers in `tests/fixtures/` (a needs_human run after two NEEDS_CHANGES, and a PASS run that
+    paused at approval). Decisions: the take label is the run id, or the optional `run_started` `label`; the
+    chip is green for approved and passed, amber for needs_human, red for failed, and neutral "awaiting
+    approval" (no `run_finished`, last verdict PASS) or "in progress"; gate test counts come from the gate
+    `output_tail`; credits are the known step credits plus an optional run-level `credits` on `run_finished`,
+    else "not recorded"; the gate step records `diff_files`, `lines_added` and `lines_removed` (counted by the
+    workflow from the diff); a new `guard` ledger kind carries `step`, `decision`, `rule` and `command`,
+    appended when a worker reports a guard denial (the guard script is unchanged); findings are shown verbatim
+    in a `pre` block as React text; the page uses one injected `<style>` with the accent as a CSS variable and
+    `prefers-color-scheme`; each card header is a button with `aria-expanded`. Add the fields to
+    `crosscheck/ledger.py` (append and `fold`), keep old ledgers folding, and update the conductor prompt, the
+    workflow and the README. Ticked because its tests pass; the page itself is not covered by an automated
+    render test and was not opened in the Crew host. Fix round 1 added the step model (labelled requested) and
+    the gate check command to the timeline, wider redaction, a 20 per step cap on guard events with cut text and
+    a non-fatal write, and a line start match that ignores template placeholders.
+    _Requirements: 9.8, 9.9, 9.10, 10.1, 10.2, 10.5, 10.6, 10.7, 10.8, 10.9, 10.10, 10.11, 10.12_
 
 - [ ] 10. Install from the git URL
   - [ ] 10.1 Add a `test_manifest.py` check that `app.json` is at the repo root and every referenced path is

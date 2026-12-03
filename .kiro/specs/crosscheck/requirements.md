@@ -214,6 +214,15 @@ commit, leak sign-ins or write outside the repo, even though Crew ignores a repo
    Claude Code supplies, because the Crew docs read for this spec give no per-step credit figure.
 6. WHEN a ledger line cannot be parsed, THE Crosscheck app SHALL skip it, count it, and keep reading.
 7. THE Crosscheck app SHALL NOT store chat transcripts, tokens or sign-in data in the ledger.
+8. (IAC-733) THE Crosscheck app SHALL record for a gate step the diff numbers computed from the diff it
+   reviews: `diff_files`, `lines_added` and `lines_removed` (lines that start with `+` or `-` inside a hunk,
+   not the file headers). `run_started` MAY carry a `label`, and `run_finished` MAY carry run-level `credits`.
+9. (IAC-733) WHEN a worker reports that the guard denied a tool call, THE Crosscheck app SHALL append one
+   ledger line of kind `guard` with `step`, `decision` (`allowed` or `blocked`), `rule` and `command`, the
+   command truncated and redacted like other text. The guard script is not changed. Guard events are only as
+   complete as the workers' reports.
+10. (IAC-733) A ledger written before these fields existed SHALL still fold and render: a missing field
+    reads as "not recorded", never as an error or as zero.
 
 ### Requirement 10: Dashboard page
 
@@ -231,6 +240,31 @@ opening the files.
 4. THE Crosscheck app SHALL serve the page data from a read-only backend that verifies each request with
    `verify_proxy_request` and declares only the permissions it uses.
 5. IF the ledger file is missing or empty, THEN THE Crosscheck app SHALL show an empty state, not an error.
+6. (IAC-733) THE Crosscheck page SHALL show one card per run, newest first, headed by the run's label (the
+   `label` field when present, else the run id) and showing a chip with the run's state as text and the
+   run's total Kiro credits. The chip is green for `approved` and `passed`, amber for `needs_human` and red
+   for `failed`. A run with no `run_finished` line is "awaiting approval" when its last review verdict is
+   `PASS`, else "in progress", both in a neutral chip. Other outcomes (`rejected`, `no_open_task`,
+   `wrong_branch`) use the neutral chip with the outcome as text. This replaces the task list and task view
+   of criteria 10.1 and 10.2 and keeps every field they showed.
+7. (IAC-733) WHEN the owner activates a card header (a button with `aria-expanded`), THE page SHALL expand a
+   timeline of its steps: builder, gate with the test counts, the reviewer's verdict, the fix round, and the
+   final outcome with the approval decision. Each step shows its Kiro credits when known, else "credits not
+   recorded". The total is the sum of the known step credits plus any run-level credits, and "credits not
+   recorded" when there are none.
+8. (IAC-733) THE page SHALL show each review round's findings text verbatim in a preformatted block, as React
+   text and never as HTML, so a `NEEDS_CHANGES` verdict explains itself.
+9. (IAC-733) THE gate test counts SHALL be read from the gate step's `output_tail` ("Ran N tests" and `OK` or
+   `FAILED (failures=, errors=)`); when absent the page shows the exit code only. THE page SHALL show the
+   latest gate's diff numbers (files changed, lines added and removed) per run, or "not recorded".
+10. (IAC-733) THE page SHALL list the run's guard events, `blocked` in red and `allowed` in neutral, or "none
+    recorded". Each chip carries its state as text, so colour is never the only signal.
+11. (IAC-733) THE page SHALL show a "Crosscheck for Kiro Crew" header with one purple accent colour defined
+    once per colour scheme as a CSS variable, no logo image and no copied artwork, SHALL be readable in light
+    and dark through `prefers-color-scheme` with text contrast of at least 4.5:1, and SHALL add no dependency
+    and no build step.
+12. (IAC-733) THE backend SHALL stay read only. Every derived field (state, tone, label, run credits, diff,
+    guard events, test counts) SHALL come from `crosscheck/ledger.py` `fold`.
 
 ### Requirement 11: Run the loop as a Crew workflow, with a conductor fallback
 

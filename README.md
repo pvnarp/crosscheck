@@ -52,6 +52,29 @@ restart. `CROSSCHECK_LEDGER` still wins when set. Limit: `ledger.fold` groups ev
 task id, so two repos that both have a task `1.1` show two separate runs, each with that task id, and the task
 view for `1.1` lists both. Two files that reuse one run id would merge into one run.
 
+## The run dashboard
+
+The Crosscheck page shows one card per run, labelled by the run id (or the optional `label` on the
+`run_started` line), with a chip for the state (approved and passed green, needs_human amber, failed red,
+and neutral "awaiting approval" or "in progress" for a run with no `run_finished` line) and the run's total
+Kiro credits. Clicking a card header opens a timeline: builder, gate with test counts, the reviewer's
+verdict with its findings verbatim, the fix round, and the final outcome. The card also shows the diff
+summary (files changed, lines added and removed, from the latest gate) and the guard events. It follows the
+light or dark colour scheme, draws no image and loads nothing from the network.
+
+Limits:
+- Kiro credits show "credits not recorded" unless a number was written: Crew 0.14.1 gives no per-step figure,
+  so a reading comes from `ledger-credits` or a run-level `credits` on `run_finished`.
+- Guard events are only as complete as the workers' reports. The guard script is unchanged and writes no
+  ledger line. When a worker reports a denial, the workflow or the conductor appends one `guard` event, so a
+  denial a worker did not mention is not shown. The Claude Code and Codex harnesses (Experimental) do not run
+  the guard at all.
+- Ledgers written before this page (no diff numbers, no test summary in the gate output tail) still show,
+  with "not recorded" in place of those fields.
+- Test counts come from the gate output tail ("Ran N tests" and OK or FAILED), so a check command that does not
+  print a unittest summary shows its exit code only.
+- The page was checked by text tests and one render with a stub of React, not in the Crew host.
+
 ## The dev container
 
 Crew runs as the native Kiro Crew app, so there is no Crew container. `compose.yaml` has one `dev`
