@@ -1,15 +1,13 @@
-// Crosscheck dashboard page. Hand-written ES module, no build step, no framework.
-// Reads the app backend through the gateway proxy (/apps/crosscheck/api/...), which reaches
-// /api/ledger and /api/ledger/<task> in crosscheck/backend.py. All ledger text is set with textContent only.
+// Crosscheck dashboard page. Hand-written ES module, no JSX, no build step.
+// The Crew host loads this file and renders its default export as a React component, so there is
+// no mount(). "react" is a bare import the host provides. useAppApi from "@kirocrew/app-sdk" is not
+// used: it is scoped to the permissions.api paths in app.json (empty here), and the backend is
+// reached the documented way for a page, through the gateway reverse proxy at /apps/crosscheck/api/*
+// (same origin, no CORS), which serves /api/ledger and /api/ledger/<task> in crosscheck/backend.py.
+// All ledger text is passed as React text children, which React escapes. No raw HTML is ever set.
+import { createElement as h, useEffect, useState } from "react";
 
 const API_BASE = "/apps/crosscheck";
-
-function el(tag, text, className) {
-  const node = document.createElement(tag);
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  if (className) node.className = className;
-  return node;
-}
 
 function show(value) {
   return value === undefined || value === null || value === "" ? "-" : String(value);
@@ -23,157 +21,136 @@ function pick(object, key) {
   return object && typeof object === "object" ? object[key] : undefined;
 }
 
-// Pull the element to render into out of whatever the host hands to mount.
-function findContainer(arg) {
-  if (arg && typeof arg.appendChild === "function") return arg;
-  for (const key of ["container", "el", "element", "root", "target"]) {
-    const found = arg && arg[key];
-    if (found && typeof found.appendChild === "function") return found;
-  }
-  throw new Error("crosscheck: mount needs a DOM element");
+async function getJson(path, signal) {
+  const response = await fetch(API_BASE + path, { credentials: "same-origin", signal });
+  if (!response.ok) throw new Error("API " + response.status);
+  return response.json();
 }
 
-function makeGetter() {
-  return async (path) => {
-    const response = await fetch(API_BASE + path, { credentials: "same-origin" });
-    if (!response.ok) throw new Error("API " + response.status);
-    return response.json();
-  };
+function message(err) {
+  return err && err.message ? err.message : String(err);
 }
 
-function table(headers, rows) {
-  const t = el("table");
-  const head = el("tr");
-  for (const h of headers) head.appendChild(el("th", h));
-  t.appendChild(head);
-  for (const row of rows) {
-    const tr = el("tr");
-    for (const cell of row) {
-      const td = el("td");
-      if (cell instanceof Node) td.appendChild(cell);
-      else td.textContent = show(cell);
-      tr.appendChild(td);
-    }
-    t.appendChild(tr);
-  }
-  return t;
+// Load a path on mount and whenever it changes. Returns { data, error, loading }.
+function useLedger(path) {
+  const [state, setState] = useState({ data: null, error: null, loading: true });
+  useEffect(() => {
+    const controller = new AbortController();
+    setState({ data: null, error: null, loading: true });
+    getJson(path, controller.signal).then(
+      (data) => setState({ data, error: null, loading: false }),
+      (err) => {
+        if (!controller.signal.aborted) setState({ data: null, error: message(err), loading: false });
+      },
+    );
+    return () => controller.abort();
+  }, [path]);
+  return state;
 }
 
-function section(title, body) {
-  const wrap = el("section");
-  wrap.appendChild(el("h3", title));
-  wrap.appendChild(body);
-  return wrap;
+function Table({ headers, rows }) {
+  return h("table", null,
+    h("thead", null, h("tr", null, headers.map((name) => h("th", { key: name }, name)))),
+    h("tbody", null, rows.map((row, i) =>
+      h("tr", { key: i }, row.map((cell, j) =>
+        h("td", { key: j }, typeof cell === "object" && cell !== null ? cell : show(cell)))))));
 }
 
-function renderList(runs, open) {
-  const frag = document.createDocumentFragment();
+function Section({ title, children }) {
+  return h("section", null, h("h3", null, title), children);
+}
+
+function Empty({ text }) {
+  return h("p", { className: "empty" }, text);
+}
+
+function RunList({ runs, open }) {
   if (!runs.length) {
-    frag.appendChild(el("p", "No runs yet. Run Crosscheck on a spec and its tasks will appear here.", "empty"));
-    return frag;
+    return h(Empty, { text: "No runs yet. Run Crosscheck on a spec and its tasks will appear here." });
   }
-  const rows = runs.map((run) => {
-    const link = el("button", show(run.task_title || run.task_id));
-    link.type = "button";
-    link.addEventListener("click", () => open(run.task_id));
-    return [
-      link,
-      pick(run, "outcome"),
-      pick(run.gate, "status"),
-      pick(run.verdict, "verdict"),
-      credits(run.credits),
-    ];
+  const rows = runs.map((run) => [
+    h("button", { type: "button", onClick: () => open(run.task_id) }, show(run.task_title || run.task_id)),
+    pick(run, "outcome"),
+    pick(run.gate, "status"),
+    pick(run.verdict, "verdict"),
+    credits(run.credits),
+  ]);
+  return h(Table, {
+    headers: ["Task (newest first)", "Outcome", "Gate", "Verdict", "Kiro credits"],
+    rows,
   });
-  frag.appendChild(table(["Task (newest first)", "Outcome", "Gate", "Verdict", "Kiro credits"], rows));
-  return frag;
 }
 
-function renderRun(run) {
-  const wrap = el("div", null, "run");
-  wrap.appendChild(el("h2", show(run.task_title || run.task_id)));
-  wrap.appendChild(el("p", "Task " + show(run.task_id) + ", outcome " + show(run.outcome)
-    + (run.reason ? " (" + run.reason + ")" : "") + ", branch " + show(run.branch)
-    + ", reviewer requested: " + show(run.reviewer)));
-
-  const steps = Array.isArray(run.steps) ? run.steps : [];
-  wrap.appendChild(section("Steps", steps.length
-    ? table(["Step", "Round", "Harness (requested)", "Model (requested)", "Status", "Kiro credits"],
-        steps.map((s) => [s.step, s.round, s.harness, s.model, s.status, credits(s.credits)]))
-    : el("p", "No steps recorded.", "empty")));
-
-  const gate = run.gate;
-  if (gate) {
-    const box = el("div");
-    box.appendChild(el("p", "Round " + show(gate.round) + ", " + show(gate.status)
+function GateSection({ gate }) {
+  if (!gate) return h(Section, { title: "Gate output tail" }, h(Empty, { text: "No gate result." }));
+  return h(Section, { title: "Gate output tail" },
+    h("p", null, "Round " + show(gate.round) + ", " + show(gate.status)
       + ", exit code " + show(gate.exit_code) + ", command " + show(gate.check_command)
-      + (gate.reason ? ", reason " + gate.reason : "")));
-    box.appendChild(el("pre", gate.output_tail || "(no output)"));
-    wrap.appendChild(section("Gate output tail", box));
-  } else {
-    wrap.appendChild(section("Gate output tail", el("p", "No gate result.", "empty")));
-  }
-
-  const review = run.verdict;
-  if (review) {
-    const box = el("div");
-    box.appendChild(el("p", "Round " + show(review.round) + ", verdict " + show(review.verdict)
-      + ", harness (requested) " + show(review.harness) + ", model (requested) " + show(review.model)
-      + ", requirements " + (Array.isArray(review.requirement_ids) && review.requirement_ids.length
-        ? review.requirement_ids.join(", ") : "-")));
-    box.appendChild(el("pre", review.findings || "(no findings text)"));
-    wrap.appendChild(section("Findings", box));
-  } else {
-    wrap.appendChild(section("Findings", el("p", "No review recorded.", "empty")));
-  }
-
-  const approval = run.approval;
-  wrap.appendChild(section("Approval", el("p", approval
-    ? show(approval.decision) + " by " + show(approval.by) + " at " + show(approval.ts)
-    : "No approval decision.", approval ? undefined : "empty")));
-  return wrap;
+      + (gate.reason ? ", reason " + gate.reason : "")),
+    h("pre", null, gate.output_tail || "(no output)"));
 }
 
-export function mount(arg) {
-  const root = findContainer(arg);
-  const get = makeGetter();
-  const view = el("div", null, "crosscheck");
-  root.appendChild(view);
-  let alive = true;
+function FindingsSection({ review }) {
+  if (!review) return h(Section, { title: "Findings" }, h(Empty, { text: "No review recorded." }));
+  const ids = Array.isArray(review.requirement_ids) && review.requirement_ids.length
+    ? review.requirement_ids.join(", ") : "-";
+  return h(Section, { title: "Findings" },
+    h("p", null, "Round " + show(review.round) + ", verdict " + show(review.verdict)
+      + ", harness (requested) " + show(review.harness) + ", model (requested) " + show(review.model)
+      + ", requirements " + ids),
+    h("pre", null, review.findings || "(no findings text)"));
+}
 
-  function paint(...nodes) {
-    if (!alive) return;
-    view.replaceChildren(...nodes);
+function Run({ run }) {
+  const steps = Array.isArray(run.steps) ? run.steps : [];
+  const approval = run.approval;
+  return h("div", { className: "run" },
+    h("h2", null, show(run.task_title || run.task_id)),
+    h("p", null, "Task " + show(run.task_id) + ", outcome " + show(run.outcome)
+      + (run.reason ? " (" + run.reason + ")" : "") + ", branch " + show(run.branch)
+      + ", reviewer requested: " + show(run.reviewer)),
+    h(Section, { title: "Steps" }, steps.length
+      ? h(Table, {
+        headers: ["Step", "Round", "Harness (requested)", "Model (requested)", "Status", "Kiro credits"],
+        rows: steps.map((s) => [s.step, s.round, s.harness, s.model, s.status, credits(s.credits)]),
+      })
+      : h(Empty, { text: "No steps recorded." })),
+    h(GateSection, { gate: run.gate }),
+    h(FindingsSection, { review: run.verdict }),
+    h(Section, { title: "Approval" }, approval
+      ? h("p", null, show(approval.decision) + " by " + show(approval.by) + " at " + show(approval.ts))
+      : h(Empty, { text: "No approval decision." })));
+}
+
+function TaskView({ taskId, back }) {
+  const { data, error, loading } = useLedger("/api/ledger/" + encodeURIComponent(taskId));
+  const runs = Array.isArray(pick(data, "runs")) ? data.runs : [];
+  const backButton = h("button", { type: "button", onClick: back }, "Back to tasks");
+  if (loading) return h("div", null, backButton, h("p", null, "Loading..."));
+  if (error) {
+    return h("div", null, backButton,
+      h("p", { className: "error" }, "Could not load the task: " + error));
   }
+  return h("div", null, backButton,
+    runs.length ? runs.map((run, i) => h(Run, { key: i, run })) : h(Empty, { text: "No runs for this task." }));
+}
 
-  async function showList() {
-    paint(el("h2", "Crosscheck"), el("p", "Loading..."));
-    try {
-      const data = await get("/api/ledger");
-      const runs = Array.isArray(data && data.runs) ? data.runs : [];
-      const note = data && data.skipped ? el("p", data.skipped + " ledger line(s) skipped as unreadable.") : el("span");
-      paint(el("h2", "Crosscheck"), renderList(runs, showTask), note);
-    } catch (err) {
-      paint(el("h2", "Crosscheck"), el("p", "Could not load the ledger: " + (err && err.message ? err.message : err), "error"));
-    }
-  }
+function ListView({ open }) {
+  const { data, error, loading } = useLedger("/api/ledger");
+  const runs = Array.isArray(pick(data, "runs")) ? data.runs : [];
+  if (loading) return h("p", null, "Loading...");
+  if (error) return h("p", { className: "error" }, "Could not load the ledger: " + error);
+  const skipped = pick(data, "skipped");
+  return h("div", null,
+    h(RunList, { runs, open }),
+    skipped ? h("p", null, skipped + " ledger line(s) skipped as unreadable.") : null);
+}
 
-  async function showTask(taskId) {
-    const back = el("button", "Back to tasks");
-    back.type = "button";
-    back.addEventListener("click", showList);
-    paint(back, el("p", "Loading..."));
-    try {
-      const data = await get("/api/ledger/" + encodeURIComponent(taskId));
-      const runs = Array.isArray(data && data.runs) ? data.runs : [];
-      paint(back, ...(runs.length ? runs.map(renderRun) : [el("p", "No runs for this task.", "empty")]));
-    } catch (err) {
-      paint(back, el("p", "Could not load the task: " + (err && err.message ? err.message : err), "error"));
-    }
-  }
-
-  showList();
-  return () => {
-    alive = false;
-    view.remove();
-  };
+export default function CrosscheckPage() {
+  const [taskId, setTaskId] = useState(null);
+  return h("div", { className: "crosscheck" },
+    taskId === null ? h("h2", null, "Crosscheck") : null,
+    taskId === null
+      ? h(ListView, { open: setTaskId })
+      : h(TaskView, { taskId, back: () => setTaskId(null) }));
 }

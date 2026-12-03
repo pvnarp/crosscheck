@@ -201,18 +201,17 @@ class ManifestTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "ui", entry)))
         self.assertIn(os.path.join("ui", entry), named_paths(load_json("app.json")))
 
-    def test_ui_module_exports_the_mount_function_by_text(self):
+    def test_ui_module_default_exports_a_react_component_by_text(self):
+        # The Crew host renders the default export as a React component; it never calls mount().
         with open(os.path.join(ROOT, "ui", "index.mjs"), encoding="utf-8") as fh:
             text = fh.read()
-        self.assertRegex(text, r"(?m)^export (async )?function mount\(")
-        self.assertNotIn("innerHTML", text)
-        self.assertNotIn("outerHTML", text)
-        self.assertIn("textContent", text)
+        self.assertRegex(text, r"(?m)^export default function \w+\(|^export \{[^}]*\bas default\b")
+        self.assertRegex(text, r"(?m)^import \{[^}]*\bcreateElement as h\b[^}]*\} from \"react\";")
+        self.assertNotRegex(text, r"(?m)^export (async )?function mount\(")
+        for banned in ("dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(banned, text)
         self.assertIn("requested", text)
         self.assertIn("/api/ledger", text)
-        pages = (load_json("app.json").get("ui") or {}).get("pages") or []
-        for page in pages:
-            self.assertIn(page.get("mountFunction", "mount"), ("mount",))
 
     def test_backend_entry_point_exists_and_is_declared_as_designed(self):
         backend = load_json("app.json").get("backend")
