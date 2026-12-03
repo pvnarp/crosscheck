@@ -55,6 +55,7 @@ uses (`crosscheck-crew:0.14.0-1`). Needs Docker (tested on OrbStack, Apple silic
 
 - `container/`: the image (Kiro Crew 0.14.0 by digest, Node, Claude Code, Codex, ACP adapters) and
   Crew's seccomp profile.
+  The container no longer runs Crew, so the profile is not a boundary around it.
 - `.kiro/`: Kiro's spec, steering and agents.
 - `local-ci/`: the gate (`gate.sh`, run on the Mac), its tests (`gate.test.sh`) and the secret
   scan. `.githooks/`: commit-msg and pre-commit hooks.

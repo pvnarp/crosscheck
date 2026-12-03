@@ -65,7 +65,8 @@ and say why one looks wrong.
     record the result, because the gate step's diff needs git.
     _Requirements: 12.1_
   - [x] 2.2 S1, Claude Code worker. First record the agent names available: the output of
-    `kirocrew agent list` in the container (it showed only `default` and `mate` when this spec was written)
+    `kirocrew agent list` in native Crew (on the owner's Mac; it showed only `default` and `mate` when this spec
+    was written, and the spike originally ran in the retired Docker Crew)
     and the agent names the conductor offers for `session_create`. Pick a name from that record for the
     worker (do not use `kirocrew-worker` or any other name unless it is recorded there). Then start a worker
     with `session_create(agent="<recorded name>", backend="claude")`, then `session_send` a request to write

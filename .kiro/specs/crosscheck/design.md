@@ -219,9 +219,13 @@ Exit codes: 0 allow, 2 deny with a one-line reason on stderr that names the rule
 Any exception, empty input or invalid JSON exits 2.
 
 Limits, stated in the writeup: the shell checks are pattern-based. A command built at run time
-(`eval`, a script the worker writes first) can evade them. The guard stops accidents and obvious attempts, and
-the container's seccomp profile and sign-in isolation are the harder boundary. The guard is Crew-side and
-spike S3 decides which harnesses it reaches.
+(`eval`, a script the worker writes first) can evade them. The guard stops accidents and obvious attempts. Crew runs as the native macOS app under the owner's account, so tool calls run
+with the owner's own user rights, and the owner's sign-ins sit in the same home directory. The Kiro Crew 0.14.1
+CLI help for `kirocrew chat` says `--no-jail` is "a no-op on the public edition, which has no jail backend", so
+no process jail is assumed. What remains is the per-agent guard (pattern based, KAS sessions only, and a hook
+crash or timeout only warns), the owner's Kiro permissions file, and the owner's review of every change. The
+native isolation was not independently verified. The guard is Crew-side and spike S3 decides which harnesses
+it reaches.
 
 ## The verdict contract
 

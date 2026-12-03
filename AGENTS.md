@@ -27,8 +27,7 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    Aripakula with `36963345+pvnarp@users.noreply.github.com`, with no Co-authored-by or tool trailers
    (`.githooks/commit-msg` refuses them). Subjects are imperative, about 50 characters, and end with
    the Linear id in parentheses. Agents in the container never commit or push.
-6. **Secrets.** Kiro, Claude Code and Codex sign in with the owner's own accounts, inside the
-   Kiro, Claude Code and Codex sign in with the owner's own accounts, and their sign-ins live only in the
+6. **Secrets.** Kiro, Claude Code and Codex sign in with the owner's own accounts, and their sign-ins live only in the
    native apps' own home folders: never in the repo, a log, a
    prompt or a commit. No API keys. Run `git config core.hooksPath .githooks` once per clone so the
    pre-commit secret scan runs.

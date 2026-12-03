@@ -37,7 +37,9 @@ Real reasons, each shown in the build, with its limit named beside it:
    spec, handed over by Kiro. Running Codex directly needs something outside Kiro to assemble that
    context. In Coldspot a Claude Code session on the Mac ran that outer loop, so the loop sat outside Kiro.
 2. **One approval and audit surface.** Crew's approval modes, blocked commands, sensitive-path rules
-   and Security Event Log cover every worker it starts, and Codex runs only inside Crew's sandbox.
+   and Security Event Log cover every worker it starts. Native Crew runs under the owner's account with no
+   process jail assumed (the 0.14.1 CLI help says `--no-jail` is a no-op on the public edition), and that
+   isolation was not independently verified.
    Limit: Claude Code's own pre-approved tools skip Crew's approvals, so the Claude reviewer's allow
    list stays read only. Spike S1 checks this.
 3. **One guard.** The guard is a Crew hook. Spike S3 records whether it fires for Codex and Claude
