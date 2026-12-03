@@ -29,7 +29,10 @@ install path that itself holds a single quote can break out of the quotes. Crew 
 {APP_DATA} from the app name (~/.kiro/crew/apps/crosscheck), so an agent cannot choose that path.
 The shell checks are pattern based. A command built at run time can evade them.
 Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
-tool's own name. A title with spaces is judged by its first word. A shell tool call (including `Terminal`)
+tool's own name. A title with spaces is judged by its first word. A call whose input holds a non-empty string
+`command` is analysed as a shell call whatever its tool name or title (IAC-724: Crew hands a spec hook a
+KAS working-directory permission check named as a read, with the shell input). A shell tool call
+(including `Terminal`)
 with no command to read is denied. A title or tool name that writes files counts as a write tool, even when
 it also holds a read word (`get_and_save` is a write). A tool the guard does not recognize, and that is not
 a read, shell or write tool, is checked as a write when its input carries a path key. Reads of paths inside
@@ -1170,8 +1173,11 @@ def _title_paths(event):
     return [w for w in words if w and _TITLE_PATH_RE.search(w)]
 
 
-def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=()):
-    """Paths the tool names. Every path value must be readable; a write must name a target."""
+def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=(), has_cmd=False):
+    """Paths the tool names. Every path value must be readable; a write must name a target.
+
+    A call with a non-empty command string is a shell call (IAC-724), so it needs no path.
+    """
     paths = []
     if not is_pathy:
         if not isinstance(tool_input, dict):
@@ -1192,11 +1198,11 @@ def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=()):
         for key in PATCH_KEYS:
             if isinstance(tool_input.get(key), str):
                 paths.extend(_patch_paths(tool_input[key]))
-    if name in NEEDS_PATH and not paths:
+    if name in NEEDS_PATH and not paths and not has_cmd:
         raise _Malformed("the read names no file")
     if any(not p.strip() for p in paths):
         raise _Malformed("a path is empty")
-    if is_write and not paths:
+    if is_write and not paths and not has_cmd:
         # No path in the input: fall back to a path named in the display title, else deny.
         paths = list(title_paths)
         if not paths:
@@ -1256,7 +1262,8 @@ def _check(event, name, tool_input, ctx):
         if reason:
             return False, reason
 
-    paths = _tool_paths(name, tool_input, is_write, is_pathy, _title_paths(event))
+    paths = _tool_paths(name, tool_input, is_write, is_pathy, _title_paths(event),
+                        has_cmd=cmd is not None and bool(cmd.strip()))
     is_read = name in READ_TOOLS or bool(set(re.split(r"[^a-z0-9]+", name)) & READ_WORDS)
     # A write word wins over a read word. An unrecognized tool (not shell, write or read) that carries a
     # path is checked as a write.
@@ -1286,7 +1293,9 @@ def decide(event, root, home, current_branch, extra_roots=()):
 def _trace(path, event):
     tool_input = event.get("tool_input")
     keys = sorted(str(k) for k in tool_input.keys()) if isinstance(tool_input, dict) else []
-    line = json.dumps({"tool": event.get("tool_name"), "keys": keys})
+    has_command = isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str) \
+        and bool(tool_input["command"].strip())
+    line = json.dumps({"tool": event.get("tool_name"), "keys": keys, "has_command": has_command})
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
 
