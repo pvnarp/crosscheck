@@ -258,21 +258,25 @@ class AgentFilesRootTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 text, agent = self.load(rel)
                 for command in self.hook_commands(agent):
-                    self.assertTrue(command.startswith('python3 "{APP_ROOT}/'), command)
+                    self.assertTrue(command.startswith("python3 '{APP_ROOT}/"), command)
                     self.assertNotIn("/work/", command)
                     self.assertNotIn("python3 crosscheck/", command)
-                self.assertNotIn("/Users/", text)
+                # The only owner paths in an agent file are the two explicit guard roots.
+                self.assertEqual(text.count("/Users/"), 2)
 
-    def test_agents_carry_no_tool_guard_the_native_hook_does_that(self):
+    def test_every_agent_has_a_guard_hook_with_explicit_roots(self):
         for rel in AGENT_FILES:
             with self.subTest(rel=rel):
                 _, agent = self.load(rel)
-                self.assertNotIn("preToolUse", agent.get("hooks", {}))
+                commands = [h["command"] for h in agent["hooks"]["preToolUse"]]
+                self.assertEqual(len(commands), 1)
+                self.assertIn("/crosscheck/guard.py' --root '/Users/", commands[0])
+                self.assertIn(" --also-root '/Users/", commands[0])
 
     def test_reviewer_stop_hook_uses_the_installed_script_and_the_app_data_root(self):
         _, reviewer = self.load("agents/crosscheck-reviewer.json")
         self.assertEqual([h["command"] for h in reviewer["hooks"]["stop"]],
-                         ['python3 "{APP_ROOT}/crosscheck/stop_hook.py" --root "{APP_DATA}"'])
+                         ["python3 '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'"])
 
     def run_stop_hook(self, app_root, app_data, cwd):
         _, reviewer = self.load("agents/crosscheck-reviewer.json")

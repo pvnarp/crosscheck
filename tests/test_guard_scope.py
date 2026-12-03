@@ -1,8 +1,7 @@
 """IAC-720 review fix round 1: case-insensitive sign-in checks.
 
-The --only-in-roots tests of round 1 judged the scope by the event cwd. The owner reversed that in round 2
-(a stored Crew hook gets the gateway cwd), so they moved to tests/test_guard_session.py, which uses the
-session map. Every test here uses a fake home and temp dirs. No test opens a real credential file.
+The round 1 and 2 scope tests (--only-in-roots, the session map) are gone: the owner dropped that design in
+round 3. Every test here uses a fake home and temp dirs. No test opens a real credential file.
 """
 import os
 import shutil

@@ -5,9 +5,15 @@
   "tools": ["fs_read", "grep", "glob"],
   "prompt": "You review one change. You are read only: you cannot and must not edit files, run commands or touch git. You are given the task, the cited requirements and the diff. Judge the diff against those criteria and nothing else. List findings first, most serious first, each with the file and what is wrong. Do not praise. Do not ask for work outside the task. If there are no findings, say so in one line. Your last line must be exactly one of: VERDICT: PASS or VERDICT: NEEDS_CHANGES. A reply without that line counts as no pass.",
   "hooks": {
+    "preToolUse": [
+      {
+        "matcher": "*",
+        "command": "python3 '{APP_ROOT}/crosscheck/guard.py' --root '/Users/pvnarp/Documents/Projects/crosscheck' --also-root '/Users/pvnarp/Documents/Projects/hackathon-kiroween-2026'"
+      }
+    ],
     "stop": [
       {
-        "command": "python3 \"{APP_ROOT}/crosscheck/stop_hook.py\" --root \"{APP_DATA}\""
+        "command": "python3 '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'"
       }
     ]
   }

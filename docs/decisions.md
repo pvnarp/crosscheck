@@ -46,27 +46,39 @@ Crosscheck must run from the Mac checkout and still work in the dev container at
 
 ### Review fix round 1 (IAC-720)
 
-- Agent hooks no longer use paths relative to the session cwd, which run a target repo's own scripts. The
-  agents carry no preToolUse guard: the owner's native Crew hook guards every tool call with explicit roots.
+- Agent hooks no longer use paths relative to the session cwd, which run a target repo's own scripts. (Round 3
+  reversed the guard part: the agents carry a preToolUse guard again, see below.)
   The reviewer keeps its stop hook as `python3 {APP_ROOT}/crosscheck/stop_hook.py --root {APP_DATA}`. Crew
   fills both placeholders at registration, so the trusted installed copy runs and the retry counts live in the
   app data folder, not in the installed copy or the target repo. The stop hook uses its root only for those
   counts and fails open.
 - Sign-in checks ignore letter case when the home filesystem does (probed, never assumed on Linux).
 - The workflow requires `app_dir`; a missing one ends `needs_human` with reason `app_dir_required`.
-- The native hook is global. `--only-in-roots --session-map PATH` (opt-in) allows a call only when Crew's
-  session map puts the session's cwd outside every root and outside any worktree of a root. The event cwd of
-  a stored hook is the gateway's and is never trusted. Cost: a brand-new session not yet in the map is guarded
-  until the map has it, and a session outside the roots is not guarded at all, even if it writes into a root.
-  The owner's command is
-  `python3 /Users/pvnarp/Documents/Projects/crosscheck/crosscheck/guard.py --also-root /Users/pvnarp/Documents/Projects/hackathon-kiroween-2026 --only-in-roots --session-map /Users/pvnarp/.kiro/crew/session_map.json`.
+- Superseded in round 3: the global hook with `--only-in-roots --session-map`, and its command, are removed.
 
 ### Review fix round 2 (IAC-720)
 
-- Scope comes from the session, not the event: see the round 1 entry above for the flag, now with
-  `--session-map`. `install_guard --only-in-roots` always adds `--session-map` (default
-  `<home>/.kiro/crew/session_map.json`), so the scope flag is never installed without its map.
+- Superseded in round 3: the session map and `--only-in-roots` scope are removed.
 - On a case-insensitive filesystem, sign-in paths and roots fold with NFD, casefold, NFD, and an existing path
   is also compared with `os.path.samefile` against each existing sign-in path. Case-sensitive stays exact.
-- The stop hook command is `python3 "{APP_ROOT}/crosscheck/stop_hook.py" --root "{APP_DATA}"`. Crew runs
-  hook commands with `/bin/sh -c`, so the rendered paths need shell quotes.
+- The stop hook quoting of this round (double quotes) is superseded by round 3 (single quotes).
+
+### Review fix round 3 (IAC-720)
+
+The owner's decision, 2026-12-02 evening, in his words: "drop the global hook and the session map. Put the
+guard back as per-agent preToolUse hooks on the three Crosscheck agents, pointing at the installed copy, with
+Crosscheck and Coldspot as explicit roots."
+
+- `--only-in-roots`, `--session-map`, the session cwd base and the git worktree exemption are deleted from
+  `guard.py` and `install_guard.py`, with their tests. The guard keeps `--root`, `--also-root`, the default
+  root and every other rule. The event cwd stays the base for relative paths.
+- Each agent has one preToolUse hook:
+  `python3 '{APP_ROOT}/crosscheck/guard.py' --root '/Users/pvnarp/Documents/Projects/crosscheck' --also-root '/Users/pvnarp/Documents/Projects/hackathon-kiroween-2026'`.
+  The reviewer keeps `python3 '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'`.
+- The two roots are the owner's Mac paths. Another machine must edit them in the three agent files.
+- Crew substitutes JSON-escaped values into the agent JSON, decodes it, and runs the command with `/bin/sh -c`.
+  Single quotes keep a space, `$VAR`, `$(cmd)` and a backtick in the installed path literal. Limit: a single
+  quote in the installed path breaks the sh syntax. The guard hook then exits non-zero and denies (fails
+  closed), and the stop hook gives no verdict block.
+- A glob under an alias of a sign-in folder is denied: the literal ancestors of a globbed path get the same
+  samefile and folded check. Limit: only the ancestors before the first glob character.
