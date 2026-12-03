@@ -82,3 +82,15 @@ Crosscheck and Coldspot as explicit roots."
   closed), and the stop hook gives no verdict block.
 - A glob under an alias of a sign-in folder is denied: the literal ancestors of a globbed path get the same
   samefile and folded check. Limit: only the ancestors before the first glob character.
+
+### Review fix round 4 (IAC-720)
+
+- Every path operand with a glob character (`*`, `?`, `[`) is expanded with the standard library `glob`
+  module against the same base the guard uses for relative paths. A dot name matches only a dot pattern, as in
+  the shell, and `**` is not recursive. Each match gets the folded and `samefile` sign-in checks, so
+  `cat ca*/fake.json` through an alias folder and `cat cached-*` onto a hard link are denied.
+- More than 1000 matches is denied with a reason (fail closed). A pattern that cannot be expanded keeps the
+  earlier decision. The ancestor check stays.
+- Accepted quoting limit (owner's conductor decision, P3): the agent hook paths are single quoted, and an
+  install path that itself holds a single quote can break out of the quotes. Crew computes `{APP_ROOT}` and
+  `{APP_DATA}` from the app name (`~/.kiro/crew/apps/crosscheck`), so an agent cannot choose that path.

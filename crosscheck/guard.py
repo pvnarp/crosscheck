@@ -11,6 +11,13 @@ the Kelvin sign and NFC against NFD spellings meet). On any filesystem, a path t
 with each existing sign-in path by os.path.samefile, which catches hard links and any alias the filesystem
 merges. For a path with a glob, the literal ancestors (every component before the first glob character) get
 the same check, so `cache/*` through a symlink to a sign-in folder is denied.
+Every path operand with a glob character is also expanded with glob.iglob against the same base (a dot
+name matches only a dot pattern, ** is not recursive) and each match gets the same checks, so `ca*/fake.json`
+and `cached-*` are denied when they reach a sign-in file. More than 1000 matches is denied. A pattern that
+cannot be expanded keeps the earlier decision.
+Accepted limit (owner decision, IAC-720 P3): the agent hook paths in the agent specs are single quoted, so an
+install path that itself holds a single quote can break out of the quotes. Crew computes {APP_ROOT} and
+{APP_DATA} from the app name (~/.kiro/crew/apps/crosscheck), so an agent cannot choose that path.
 The shell checks are pattern based. A command built at run time can evade them.
 Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
 tool's own name. A title with spaces is judged by its first word. A shell tool call (including `Terminal`)
@@ -26,6 +33,8 @@ Shell commands are first syntax checked with `bash -n`, which runs nothing. bash
 without it every shell call is denied.
 """
 import fnmatch
+import glob
+import itertools
 import json
 import os
 import re
@@ -65,6 +74,7 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SAFE_REDIRECT_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
 CLUSTER_RE = re.compile(r"^-[A-Za-z]+$")
 GLOB_CHARS = "*?["
+MAX_GLOB_MATCHES = 1000
 # Short options whose value may be attached (git log -Sfoo): letters after them are the value, not flags.
 VALUE_SHORT = "SGLOe"
 ALT_REPO_OPTS = ("--git-dir", "--work-tree")
@@ -197,17 +207,19 @@ def _literal_prefix(path):
     return prefix or ("/" if path.startswith("/") else ".")
 
 
-def _same_file_as_signin(path, ctx):
+def _same_file_as_signin(path, ctx, literal=False):
     """True if path, or a folder above it, is the same file as an existing sign-in path (os.path.samefile).
 
     Catches any alias the filesystem itself merges: a hard link, or a spelling the folding missed. Only
     stats paths. A path with a NUL is skipped. A path with a glob character is judged by its literal
     ancestors, every component before the first glob character: `cache/*` is checked as `cache`, so a glob
-    through an alias of a sign-in folder is denied.
+    through an alias of a sign-in folder is denied. literal=True skips that trimming, for a path that
+    is already a glob match (a file may be named `a*`).
     """
     if "\0" in path:
         return False
-    path = _literal_prefix(path)
+    if not literal:
+        path = _literal_prefix(path)
     protected = []
     for home in ctx.homes:
         for rel in SIGNIN_RELS:
@@ -231,6 +243,32 @@ def _same_file_as_signin(path, ctx):
         probe = parent
 
 
+def _glob_matches_signin(path, ctx):
+    """Expand a glob path as the shell would and check each match as a sign-in path.
+
+    Uses glob.iglob against the path (already joined to the guard's base), so a name starting with a dot
+    matches only a pattern part that starts with a dot, and ** acts as * (the guard does not treat it
+    recursively). More than MAX_GLOB_MATCHES matches is denied (fail closed). A pattern that cannot be
+    expanded keeps the earlier decision.
+    """
+    if "\0" in path:
+        return False
+    try:
+        matches = list(itertools.islice(glob.iglob(path, recursive=False), MAX_GLOB_MATCHES + 1))
+    except (OSError, ValueError, re.error):
+        return False
+    if len(matches) > MAX_GLOB_MATCHES:
+        raise _Malformed("the glob %s matches more than %d paths, too many to check" % (path, MAX_GLOB_MATCHES))
+    for match in matches:
+        if _same_file_as_signin(match, ctx, literal=True):
+            return True
+        folded = {ctx.fold(os.path.normpath(match)), ctx.fold(os.path.realpath(match))}
+        for t in _signin_targets(ctx):
+            if any(p == t or p.startswith(t + "/") for p in folded):
+                return True
+    return False
+
+
 def _signin_path(path, ctx):
     """True if an absolute, expanded path is, is inside, or could glob to a sign-in file."""
     path = os.path.normpath(path)
@@ -249,6 +287,8 @@ def _signin_path(path, ctx):
                 return True
             if any(ch in p for ch in GLOB_CHARS) and (fnmatch.fnmatchcase(t, p) or fnmatch.fnmatchcase(t + "/x", p)):
                 return True
+    if any(ch in path for ch in GLOB_CHARS) and _glob_matches_signin(path, ctx):
+        return True
     return False
 
 

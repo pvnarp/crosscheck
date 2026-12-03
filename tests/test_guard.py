@@ -1002,5 +1002,61 @@ class FailOpenTest(Base):
                 self.allow({"tool_name": tool, "tool_input": {"path": os.path.join(self.root, "a.txt")}})
 
 
+class GlobExpansionTest(Base):
+    """IAC-720 round 4: a glob operand is expanded and every match is checked as a sign-in path."""
+
+    def make_signin(self):
+        kiro = os.path.join(self.home, ".local", "share", "kiro-cli")
+        os.makedirs(kiro)
+        with open(os.path.join(kiro, "fake.json"), "w") as fh:
+            fh.write("{}")
+        os.makedirs(os.path.join(self.home, ".codex"))
+        auth = os.path.join(self.home, ".codex", "auth.json")
+        with open(auth, "w") as fh:
+            fh.write("{}")
+        return kiro, auth
+
+    def test_glob_through_symlink_to_signin_folder_denied(self):
+        kiro, _ = self.make_signin()
+        os.symlink(kiro, os.path.join(self.root, "cache"))
+        for c in ["cat ca*/fake.json", "cat cache*/fake.*", "cat [c]ache/*", "cat c?che/fake.json"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+
+    def test_glob_to_hard_link_of_signin_file_denied(self):
+        _, auth = self.make_signin()
+        os.link(auth, os.path.join(self.root, "cached-auth"))
+        self.deny(sh("cat cached-auth"))
+        self.deny(sh("cat cached-*"))
+        self.deny(sh("cat cached-?uth"))
+
+    def test_plain_glob_without_alias_allowed(self):
+        self.make_signin()
+        with open(os.path.join(self.root, "a.txt"), "w") as fh:
+            fh.write("x")
+        os.makedirs(os.path.join(self.root, "sub"))
+        self.allow(sh("cat *.txt"))
+        self.allow(sh("cat s*/*"))
+        self.allow(sh("ls [a-z]*"))
+
+    def test_glob_over_cap_denied(self):
+        for i in range(guard.MAX_GLOB_MATCHES + 1):
+            open(os.path.join(self.root, "f%d.txt" % i), "w").close()
+        allow, reason = self.decide(sh("cat f*.txt"))
+        self.assertFalse(allow)
+        self.assertIn("matches more than", reason)
+
+    def test_glob_at_cap_allowed(self):
+        for i in range(guard.MAX_GLOB_MATCHES):
+            open(os.path.join(self.root, "g%d.txt" % i), "w").close()
+        self.allow(sh("cat g*.txt"))
+
+    def test_hidden_files_need_a_dot(self):
+        _, auth = self.make_signin()
+        os.link(auth, os.path.join(self.root, ".hidden-auth"))
+        self.allow(sh("cat *-auth"))
+        self.deny(sh("cat .hidden-*"))
+
+
 if __name__ == "__main__":
     unittest.main()
