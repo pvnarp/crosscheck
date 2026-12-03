@@ -4,6 +4,11 @@ The repo root is `--root DIR`, default the repo this script lives in. `--also-ro
 more allowed repo roots, so one hook can guard sibling repos. Each must be an absolute, existing directory,
 else the guard fails closed.
 Exit 0 allows. Exit 2 denies, with a one-line reason on stderr. Any error exits 2.
+`--only-in-roots` (opt-in) allows a call without further checks when the event cwd is an existing directory
+whose realpath is outside the root and every `--also-root`. It exists because a Crew hook is global and
+cannot be scoped to one workspace. A missing, empty or unusable cwd is still guarded in full. The cost: a
+session whose cwd is outside the roots is not guarded, even if it writes into a root or runs git writes.
+On a case-insensitive filesystem, sign-in paths and the roots compare without regard to letter case.
 The shell checks are pattern based. A command built at run time can evade them.
 Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
 tool's own name. A title with spaces is judged by its first word. A shell tool call (including `Terminal`)
@@ -74,6 +79,29 @@ class _Malformed(Exception):
     pass
 
 
+def _case_insensitive_fs(path):
+    """True if the filesystem holding path ignores letter case (the Mac default volume).
+
+    Probes the nearest existing parent: the same name with its case swapped must be the same file.
+    Falls back to the platform default (darwin and win32 are case insensitive) when no name on the way
+    up has a letter to swap. Never creates or opens a file.
+    """
+    probe = os.path.realpath(path) if path else os.sep
+    while True:
+        if os.path.lexists(probe):
+            name = os.path.basename(probe)
+            if name.swapcase() != name:
+                alt = os.path.join(os.path.dirname(probe), name.swapcase())
+                try:
+                    return os.path.lexists(alt) and os.path.samefile(alt, probe)
+                except OSError:
+                    return False
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return sys.platform in ("darwin", "win32")
+        probe = parent
+
+
 class _Ctx:
     def __init__(self, root, home, branch, cwd, extra_roots=()):
         self.root = os.path.realpath(root)
@@ -83,8 +111,14 @@ class _Ctx:
             raise _Malformed(str(exc))
         self.home = (home or "").rstrip("/")
         self.homes = {self.home, os.path.realpath(home).rstrip("/")} if home else set()
+        # Sign-in paths are compared in lower case on a case-insensitive filesystem, where .CODEX/AUTH.JSON
+        # reaches .codex/auth.json. On a case-sensitive one the comparison stays exact.
+        self.ignore_case = _case_insensitive_fs(home or self.root)
         self.branch = branch
         self.base = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else self.root
+
+    def fold(self, text):
+        return text.lower() if self.ignore_case else text
 
 
 class _State:
@@ -126,11 +160,11 @@ def _expand(text, home):
 
 
 def _signin_targets(ctx):
-    return [home + "/" + rel for home in ctx.homes for rel in SIGNIN_RELS]
+    return [ctx.fold(home + "/" + rel) for home in ctx.homes for rel in SIGNIN_RELS]
 
 
 def _signin_hit(text, ctx):
-    norm = re.sub(r"/{2,}", "/", _expand(text, ctx.home))
+    norm = ctx.fold(re.sub(r"/{2,}", "/", _expand(text, ctx.home)))
     candidates = [norm]
     for tok in re.split(r"[\s'\"=:;|&<>()`,]+", norm):
         if "/" in tok:
@@ -144,6 +178,7 @@ def _signin_path(path, ctx):
     variants = {path}
     if not any(ch in path for ch in GLOB_CHARS):
         variants.add(os.path.realpath(path))
+    variants = {ctx.fold(p) for p in variants}
     for t in _signin_targets(ctx):
         for p in variants:
             if p == t or p.startswith(t + "/"):
@@ -164,7 +199,7 @@ def _signin_token(tok, st, ctx):
             e = _expand(c, ctx.home)
             if "$" in e:
                 # The directory is a variable: judge the part after it as a relative path.
-                if _signin_tail(re.sub(r"^.*\$(\{\w*\}|\w*)", "", e)):
+                if _signin_tail(re.sub(r"^.*\$(\{\w*\}|\w*)", "", e), ctx):
                     return True
                 continue
             if os.path.isabs(e):
@@ -173,21 +208,21 @@ def _signin_token(tok, st, ctx):
                 continue
             for b in st.possible():
                 if b is None:
-                    if _signin_tail(e):
+                    if _signin_tail(e, ctx):
                         return True
                 elif _signin_path(os.path.join(b, e), ctx):
                     return True
     return False
 
 
-def _signin_tail(rel):
+def _signin_tail(rel, ctx):
     """With the directory unknown, True if a relative path could name a sign-in file: some run of
     its parts is the tail of a sign-in path, such as auth.json, .codex/auth.json or kiro-cli."""
-    comps = [x for x in os.path.normpath(rel.lstrip("/")).split("/") if x not in ("", ".", "..")]
+    comps = [ctx.fold(x) for x in os.path.normpath(rel.lstrip("/")).split("/") if x not in ("", ".", "..")]
     tails = set()
     for r in SIGNIN_RELS:
         parts = r.split("/")
-        tails.update("/".join(parts[k:]) for k in range(len(parts)))
+        tails.update(ctx.fold("/".join(parts[k:])) for k in range(len(parts)))
     for start in range(len(comps)):
         for end in range(start + 1, len(comps) + 1):
             head = "/".join(comps[start:end])
@@ -1083,6 +1118,21 @@ def _args_all(argv, flag):
     return out
 
 
+def _cwd_outside_roots(cwd, roots):
+    """True only if cwd is an existing directory whose realpath is outside every root.
+
+    A missing, empty, non-string or nonexistent cwd is not outside: the caller keeps guarding.
+    Comparison ignores case when the filesystem does, so another spelling of a root is still inside.
+    """
+    if not isinstance(cwd, str) or not cwd.strip() or not os.path.isdir(cwd):
+        return False
+    real = os.path.realpath(cwd)
+    real_roots = [os.path.realpath(r) for r in roots]
+    fold = (lambda s: s.lower()) if _case_insensitive_fs(real_roots[0]) else (lambda s: s)
+    real = fold(real)
+    return not any(real == fold(r) or real.startswith(fold(r).rstrip(os.sep) + os.sep) for r in real_roots)
+
+
 def main(argv=None, stdin=None, stderr=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     stdin = stdin or sys.stdin
@@ -1090,6 +1140,7 @@ def main(argv=None, stdin=None, stderr=None):
     try:
         root = _arg(argv, "--root", repo.default_root())
         extra = repo.extra_roots(_args_all(argv, "--also-root"))
+        only_in_roots = "--only-in-roots" in argv
         home = _arg(argv, "--home", os.path.expanduser("~"))
         trace = _arg(argv, "--trace-keys", None)
         text = stdin.read()
@@ -1101,6 +1152,8 @@ def main(argv=None, stdin=None, stderr=None):
         if trace:
             _trace(trace, event)
         cwd = event.get("cwd")
+        if only_in_roots and _cwd_outside_roots(cwd, [root] + extra):
+            return 0
         found = repo.find_repo(cwd if isinstance(cwd, str) and cwd else root, root)
         allow, reason = decide(event, root, home, repo.read_branch(found), extra)
     except Exception as exc:

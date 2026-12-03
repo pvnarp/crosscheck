@@ -212,13 +212,20 @@ class WorkflowRootTest(unittest.TestCase):
     def cmd_calls(self, scenario):
         return [c for c in scenario.ctx.calls if c["kind"] == "cmd"]
 
-    def test_default_app_dir_names_no_fixed_path(self):
+    def test_missing_or_empty_app_dir_ends_needs_human_before_any_command(self):
         from tests.test_loop import Scenario
-        s = Scenario().run()
-        calls = self.cmd_calls(s)
-        self.assertTrue(calls)
-        for call in calls:
-            self.assertNotIn("cwd", call["kw"], call["name"])
+        for how in ("missing", "empty", "blank", "none"):
+            with self.subTest(how=how):
+                s = Scenario()
+                if how == "missing":
+                    s.args.pop("app_dir")
+                else:
+                    s.args["app_dir"] = {"empty": "", "blank": "   ", "none": None}[how]
+                s.run()
+                self.assertEqual(s.result["outcome"], "needs_human")
+                self.assertEqual(s.result["reason"], "app_dir_required")
+                self.assertEqual(s.ctx.calls, [])
+                self.assertEqual(s.events, [])
 
     def test_app_dir_argument_is_the_command_cwd(self):
         from tests.test_loop import Scenario
@@ -243,25 +250,58 @@ class AgentFilesRootTest(unittest.TestCase):
                 text, _ = self.load(rel)
                 self.assertNotIn(LITERAL, text)
 
-    def test_hook_commands_are_relative_to_the_session_cwd(self):
+    def hook_commands(self, agent):
+        return [h["command"] for group in agent.get("hooks", {}).values() for h in group]
+
+    def test_every_hook_command_runs_the_installed_script(self):
+        for rel in AGENT_FILES:
+            with self.subTest(rel=rel):
+                text, agent = self.load(rel)
+                for command in self.hook_commands(agent):
+                    self.assertTrue(command.startswith("python3 {APP_ROOT}/"), command)
+                    self.assertNotIn("/work/", command)
+                    self.assertNotIn("python3 crosscheck/", command)
+                self.assertNotIn("/Users/", text)
+
+    def test_agents_carry_no_tool_guard_the_native_hook_does_that(self):
         for rel in AGENT_FILES:
             with self.subTest(rel=rel):
                 _, agent = self.load(rel)
-                pre = [h["command"] for h in agent["hooks"]["preToolUse"]]
-                self.assertIn("python3 crosscheck/guard.py", pre)
+                self.assertNotIn("preToolUse", agent.get("hooks", {}))
+
+    def test_reviewer_stop_hook_uses_the_installed_script_and_the_app_data_root(self):
         _, reviewer = self.load("agents/crosscheck-reviewer.json")
         self.assertEqual([h["command"] for h in reviewer["hooks"]["stop"]],
-                         ["python3 crosscheck/stop_hook.py"])
+                         ["python3 {APP_ROOT}/crosscheck/stop_hook.py --root {APP_DATA}"])
 
-    def test_relative_commands_run_from_the_repo_root(self):
+    def run_stop_hook(self, app_root, app_data, cwd):
+        _, reviewer = self.load("agents/crosscheck-reviewer.json")
+        command = reviewer["hooks"]["stop"][0]["command"]
+        command = command.replace("{APP_ROOT}", app_root).replace("{APP_DATA}", app_data)
+        event = {"hook_event_name": "Stop", "session_key": "s1", "assistant_text": "no verdict here"}
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        event = write_event(os.path.join(REPO, "a.txt"))
-        _, agent = self.load("agents/crosscheck-builder.json")
-        command = agent["hooks"]["preToolUse"][0]["command"]
-        proc = subprocess.run(shlex.split(command.replace("python3", sys.executable, 1)) + ["--home", REPO],
-                              input=json.dumps(event).encode(), capture_output=True, timeout=30, cwd=REPO,
+        return subprocess.run(shlex.split(command.replace("python3", sys.executable, 1)),
+                              input=json.dumps(event).encode(), capture_output=True, timeout=30, cwd=cwd,
                               env=env)
+
+    def test_stop_hook_counts_under_app_data_and_ignores_a_script_in_the_session_cwd(self):
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        app_root, app_data, target = (os.path.join(tmp, n) for n in ("installed", "data", "target"))
+        shutil.copytree(os.path.join(REPO, "crosscheck"), os.path.join(app_root, "crosscheck"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(os.path.join(target, "crosscheck"))
+        os.makedirs(app_data)
+        marker = os.path.join(target, "ran")
+        with open(os.path.join(target, "crosscheck", "stop_hook.py"), "w") as fh:
+            fh.write("open(%r, 'w').close()\n" % marker)
+        proc = self.run_stop_hook(app_root, app_data, target)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.decode())["decision"], "block")
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(len(os.listdir(os.path.join(app_data, ".crosscheck", "stop-count"))), 1)
+        self.assertFalse(os.path.exists(os.path.join(app_root, ".crosscheck")))
+        self.assertFalse(os.path.exists(os.path.join(target, ".crosscheck")))
 
 
 if __name__ == "__main__":

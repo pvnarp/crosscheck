@@ -43,3 +43,17 @@ Crosscheck must run from the Mac checkout and still work in the dev container at
   overrides it. The guard takes --also-root DIR (repeatable) so one Crew hook can also guard Coldspot.
 - Agent files use commands relative to the session cwd. The installed hook uses the absolute guard path.
 - The crew service stays in compose.yaml until the local compose.override.yaml is removed.
+
+### Review fix round 1 (IAC-720)
+
+- Agent hooks no longer use paths relative to the session cwd, which run a target repo's own scripts. The
+  agents carry no preToolUse guard: the owner's native Crew hook guards every tool call with explicit roots.
+  The reviewer keeps its stop hook as `python3 {APP_ROOT}/crosscheck/stop_hook.py --root {APP_DATA}`. Crew
+  fills both placeholders at registration, so the trusted installed copy runs and the retry counts live in the
+  app data folder, not in the installed copy or the target repo. The stop hook uses its root only for those
+  counts and fails open.
+- Sign-in checks ignore letter case when the home filesystem does (probed, never assumed on Linux).
+- The workflow requires `app_dir`; a missing one ends `needs_human` with reason `app_dir_required`.
+- The native hook is global. `--only-in-roots` (opt-in) allows a call whose session cwd is outside every root.
+  Cost: a session outside the roots is not guarded, even if it writes into a root. The owner's command is
+  `python3 /Users/pvnarp/Documents/Projects/crosscheck/crosscheck/guard.py --also-root /Users/pvnarp/Documents/Projects/hackathon-kiroween-2026 --only-in-roots`.

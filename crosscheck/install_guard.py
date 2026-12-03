@@ -1,6 +1,6 @@
 """Add the Crosscheck guard to the Crew Hooks page file, idempotently.
 
-Usage: python3 -m crosscheck.install_guard [--hooks-file PATH] [--also-root DIR]...
+Usage: python3 -m crosscheck.install_guard [--hooks-file PATH] [--also-root DIR]... [--only-in-roots]
 """
 import json
 import os
@@ -11,11 +11,11 @@ import tempfile
 NAME = "crosscheck-guard"
 
 
-def entry(also_roots=()):
+def entry(also_roots=(), only_in_roots=False):
     """The hook entry. The command holds the absolute path of the guard.py this checkout ships with (IAC-720).
 
     Each also root (an absolute, existing directory) is added as --also-root, so one hook can guard
-    sibling repos.
+    sibling repos. only_in_roots adds --only-in-roots: a call whose cwd is outside every root is allowed.
     """
     from crosscheck import repo
 
@@ -23,6 +23,8 @@ def entry(also_roots=()):
     command = "python3 " + shlex.quote(guard)
     for root in repo.extra_roots(also_roots):
         command += " --also-root " + shlex.quote(root)
+    if only_in_roots:
+        command += " --only-in-roots"
     return {
         "name": NAME,
         "event": "PreToolUse",
@@ -44,9 +46,9 @@ def default_path():
     return os.path.join(os.path.expanduser("~"), ".kiro", "crew", "hooks.json")
 
 
-def install(path, also_roots=()):
+def install(path, also_roots=(), only_in_roots=False):
     """Write the entry. Raise ValueError if the file exists and is not usable, or an also root is bad."""
-    new_entry = entry(also_roots)
+    new_entry = entry(also_roots, only_in_roots)
     data = {"hooks": []}
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as fh:
@@ -80,9 +82,13 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     path = default_path()
     also_roots = []
+    only_in_roots = False
     i = 0
     while i < len(argv):
-        if argv[i] in ("--hooks-file", "--also-root"):
+        if argv[i] == "--only-in-roots":
+            only_in_roots = True
+            i += 1
+        elif argv[i] in ("--hooks-file", "--also-root"):
             if i + 1 >= len(argv):
                 sys.stderr.write("%s needs a value\n" % argv[i])
                 return 2
@@ -94,7 +100,7 @@ def main(argv=None):
         else:
             i += 1
     try:
-        install(path, also_roots)
+        install(path, also_roots, only_in_roots)
     except (ValueError, OSError) as exc:
         sys.stderr.write("install_guard: %s. Nothing changed.\n" % exc)
         return 1
