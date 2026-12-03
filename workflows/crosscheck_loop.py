@@ -65,10 +65,18 @@ async def raw_cmd(st, name, data):
               "python3 -m crosscheck.cli " + name + "\n"
               "Give it this JSON object on standard input, exactly as given:\n"
               + to_json(body) + "\n")
+    # IAC-720: the app directory is no longer a fixed path. With no app_dir argument the step starts in
+    # the directory Crew runs the workflow from (the Crosscheck workspace), so no cwd is passed.
+    # Two plain calls: the Crew workflow sandbox is not known to allow ** in a call.
     try:
-        res = await st["ctx"].agent(prompt, label="cmd " + name, phase="overhead",
-                                    schema={"type": "object"}, agent=st["command_agent"],
-                                    backend="kiro", cwd=st["app_dir"])
+        if st["app_dir"]:
+            res = await st["ctx"].agent(prompt, label="cmd " + name, phase="overhead",
+                                        schema={"type": "object"}, agent=st["command_agent"],
+                                        backend="kiro", cwd=st["app_dir"])
+        else:
+            res = await st["ctx"].agent(prompt, label="cmd " + name, phase="overhead",
+                                        schema={"type": "object"}, agent=st["command_agent"],
+                                        backend="kiro")
     except Exception:
         return "budget", None
     if not isinstance(res, dict):
@@ -285,7 +293,7 @@ async def workflow(ctx):
           "builder_agent": a.get("builder_agent", "kirocrew"),
           "command_agent": a.get("command_agent", "kirocrew"),
           "reviewer_agent": a.get("reviewer_agent", "default"),
-          "app_dir": a.get("app_dir", "/work/crosscheck")}
+          "app_dir": a.get("app_dir", "")}
     try:
         out = await loop(st)
     except RuntimeError as exc:

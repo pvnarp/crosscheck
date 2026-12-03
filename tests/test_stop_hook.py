@@ -1,6 +1,7 @@
 """Tests for crosscheck/stop_hook.py, run as a subprocess like the guard tests.
 
-The script reads one Stop event as JSON on stdin and takes `--root DIR` (default /work/crosscheck).
+The script reads one Stop event as JSON on stdin and takes `--root DIR` (IAC-720: the default is the repo the
+script lives in, no longer the fixed /work/crosscheck).
 It keeps a block count under <root>/.crosscheck/stop-count/, in a file named by the SHA-256 hex digest
 of the session_key. Every test passes --root to a temp dir.
 """

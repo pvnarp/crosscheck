@@ -1,5 +1,8 @@
 """Guard: a PreToolUse hook that denies git writes, sign-in reads and writes outside the repo.
 
+The repo root is `--root DIR`, default the repo this script lives in. `--also-root DIR` (repeatable) adds
+more allowed repo roots, so one hook can guard sibling repos. Each must be an absolute, existing directory,
+else the guard fails closed.
 Exit 0 allows. Exit 2 denies, with a one-line reason on stderr. Any error exits 2.
 The shell checks are pattern based. A command built at run time can evade them.
 Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
@@ -72,8 +75,12 @@ class _Malformed(Exception):
 
 
 class _Ctx:
-    def __init__(self, root, home, branch, cwd):
+    def __init__(self, root, home, branch, cwd, extra_roots=()):
         self.root = os.path.realpath(root)
+        try:
+            self.roots = [self.root] + repo.extra_roots(extra_roots)
+        except ValueError as exc:
+            raise _Malformed(str(exc))
         self.home = (home or "").rstrip("/")
         self.homes = {self.home, os.path.realpath(home).rstrip("/")} if home else set()
         self.branch = branch
@@ -204,7 +211,8 @@ def _resolve(path, base, ctx):
 
 
 def _inside_root(real, ctx):
-    return real == ctx.root or real.startswith(ctx.root + os.sep)
+    """True if real is inside the root or one of the extra allowed roots (IAC-720)."""
+    return any(real == r or real.startswith(r + os.sep) for r in ctx.roots)
 
 
 def _outside_reason(path):
@@ -995,13 +1003,13 @@ def _syntax_check(cmd):
         raise _Malformed("the command has a shell syntax error: %s" % first)
 
 
-def _decide(event, root, home, current_branch):
+def _decide(event, root, home, current_branch, extra_roots=()):
     name = _tool_name(event)
     tool_input = _tool_input(event)
     cwd = event.get("cwd")
     if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
         raise _Malformed("the event cwd is not a usable path")
-    ctx = _Ctx(root, home, current_branch, event.get("cwd"))
+    ctx = _Ctx(root, home, current_branch, event.get("cwd"), extra_roots)
     is_shell_name = name in SHELL_TOOLS
     has_write_word = any(w in name for w in WRITE_WORDS)
     # A namespaced tool (`@server/tool`, `mcp__server__tool`) is not a write by its name alone: it is checked
@@ -1035,12 +1043,12 @@ def _decide(event, root, home, current_branch):
     return True, ""
 
 
-def decide(event, root, home, current_branch):
-    """Return (allow, reason)."""
+def decide(event, root, home, current_branch, extra_roots=()):
+    """Return (allow, reason). extra_roots are more repo roots where writes are allowed (--also-root)."""
     if not isinstance(event, dict):
         return False, _deny("input", "the hook input is not a JSON object.")
     try:
-        return _decide(event, root, home, current_branch)
+        return _decide(event, root, home, current_branch, extra_roots)
     except _Malformed as exc:
         return False, _deny("input", "%s." % exc)
 
@@ -1064,12 +1072,24 @@ def _arg(argv, flag, default):
     return default
 
 
+def _args_all(argv, flag):
+    """Every value of a repeatable flag, in order."""
+    out = []
+    for i, tok in enumerate(argv):
+        if tok == flag:
+            if i + 1 >= len(argv):
+                raise ValueError("%s needs a value" % flag)
+            out.append(argv[i + 1])
+    return out
+
+
 def main(argv=None, stdin=None, stderr=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     stdin = stdin or sys.stdin
     stderr = stderr or sys.stderr
     try:
-        root = _arg(argv, "--root", "/work/crosscheck")
+        root = _arg(argv, "--root", repo.default_root())
+        extra = repo.extra_roots(_args_all(argv, "--also-root"))
         home = _arg(argv, "--home", os.path.expanduser("~"))
         trace = _arg(argv, "--trace-keys", None)
         text = stdin.read()
@@ -1082,7 +1102,7 @@ def main(argv=None, stdin=None, stderr=None):
             _trace(trace, event)
         cwd = event.get("cwd")
         found = repo.find_repo(cwd if isinstance(cwd, str) and cwd else root, root)
-        allow, reason = decide(event, root, home, repo.read_branch(found))
+        allow, reason = decide(event, root, home, repo.read_branch(found), extra)
     except Exception as exc:
         stderr.write("guard error: %s. Denied (fail closed).\n" % str(exc).replace("\n", " "))
         return 2

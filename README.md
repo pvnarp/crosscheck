@@ -8,9 +8,23 @@ every merge, and a ledger records which harness and model did each step.
 **Status:** in development for Kiroween 2026. The app is not built yet; `docs/plan.md` is the plan.
 Crew's Claude Code and Codex backends and its worker-harness option are Experimental.
 
-## Run the container
+## Run it
 
-Needs Docker (tested on OrbStack, Apple silicon). Nothing else is installed on the host.
+Kiro Crew runs as the native macOS app (the Docker Crew is retired). Run Crew from this checkout, for
+example `/Users/pvnarp/Documents/Projects/crosscheck`. The scripts find their root from where they live,
+so the same checkout works at any path. Run the tests with `python3 -m unittest` from the repo root, or
+in the dev container with `docker compose run --rm dev python3 -m unittest discover` (the repo is at
+`/work/crosscheck` there).
+
+The guard denies writes outside its root, which is the repo the script lives in. `--root DIR` overrides
+it, and `--also-root DIR` (repeatable) allows more repo roots, for example a Coldspot checkout beside this
+one. `python3 -m crosscheck.install_guard [--also-root DIR]...` writes the Crew hook with the absolute
+path of this checkout's `guard.py`.
+
+## Run the container (legacy)
+
+The `crew` service in `compose.yaml` is the retired Docker Crew. It stays until the local
+`compose.override.yaml` is removed. Needs Docker (tested on OrbStack, Apple silicon).
 
     docker compose up -d crew
 
@@ -31,7 +45,7 @@ Open the dashboard with a short-lived link:
 - `.kiro/`: Kiro's spec, steering and agents.
 - `local-ci/`: the gate (`gate.sh`, run on the Mac), its tests (`gate.test.sh`) and the secret
   scan. `.githooks/`: commit-msg and pre-commit hooks.
-- `compose.yaml`: the `crew` gateway, and a `dev` service for repo commands, which has no sign-ins.
+- `compose.yaml`: the retired `crew` gateway, and a `dev` service for repo commands, which has no sign-ins.
 - `docs/`: the plan and the owner's decisions.
 
 ## License

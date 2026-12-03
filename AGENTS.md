@@ -15,7 +15,8 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    tests there with `python3 -m unittest` from `/work/crosscheck`. From the Mac, repo commands such as
    tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins.
    Only git and the gate run on the Mac, and nothing is installed there. No container mounts the
-   Docker socket. Pin exact versions. The repo is mounted at `/work/crosscheck`.
+   Docker socket. Pin exact versions. In the containers the repo is mounted at `/work/crosscheck`. The
+   scripts find their root from where they live, so a Mac checkout works too (IAC-720).
 4. **Gate every landing on main.** Workers edit files on a task branch; Claude Code commits them, then
    runs `bash local-ci/gate.sh` on the Mac on that clean committed head and acts on its exit code.
    The gate's own tests are `bash local-ci/gate.test.sh`. Wire the app's tests into

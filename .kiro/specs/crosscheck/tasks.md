@@ -2,8 +2,9 @@
 
 Each top-level task is one worker turn or a few short ones. Within a task, write the tests first, run them
 and watch them fail, then write the code. Tests use Python's standard library `unittest`, run offline from
-`/work/crosscheck` with `python3 -m unittest`, and add no dependencies. Workers run tests inside the crew
-container with `python3 -m unittest` from `/work/crosscheck`. Workers cannot run `docker compose run --rm dev
+the repo root (IAC-720: `/work/crosscheck` in the containers, any path on the Mac) with `python3 -m unittest`,
+and add no dependencies. Workers run tests inside the crew container with `python3 -m unittest` from the repo
+root. Workers cannot run `docker compose run --rm dev
 ...`: the crew container has no Docker socket and no compose file. The `dev` service is how Claude Code runs
 repo commands from the Mac. Never commit, push or change branches. Do not edit tests to make them pass; stop
 and say why one looks wrong.
@@ -33,8 +34,9 @@ and say why one looks wrong.
     _Requirements: 1.6, 8.1, 8.2, 8.3, 8.4, 8.5_
   - [x] 1.2 Write `crosscheck/__init__.py`, `crosscheck/repo.py` (`find_repo(path, root)` and a branch reader)
     and `crosscheck/guard.py` with `decide(event, root, home, current_branch)` and a `main()` that reads the
-    event JSON on stdin, takes `--root`, `--home` and `--trace-keys FILE` from argv (defaults
-    `/work/crosscheck` and the process home), finds the repo from the event's `cwd` (else `--root`), prints a
+    event JSON on stdin, takes `--root`, `--also-root DIR` (repeatable, IAC-720), `--home` and `--trace-keys
+    FILE` from argv (defaults: the repo the script lives in, IAC-720, and the process home), finds the repo
+    from the event's `cwd` (else `--root`), prints a
     one-line reason on stderr and exits 2 to deny, 0 to allow, and 2 on any error. The sign-in rule scans
     path keys of read, write and search tools and the command string of shell tools, never file content keys.
     Make the tests pass.
@@ -43,7 +45,8 @@ and say why one looks wrong.
     replaced, invalid JSON refused and untouched, run twice gives one entry), then
     `crosscheck/install_guard.py` with `python3 -m crosscheck.install_guard [--hooks-file PATH]`, default
     `~/.kiro/crew/hooks.json`. Entry: name `crosscheck-guard`, event `PreToolUse`, matcher `*`, timeout 10,
-    command `python3 /work/crosscheck/crosscheck/guard.py`.
+    command `python3 <absolute path of the guard.py it ships with>` (IAC-720), and an optional repeatable
+    `--also-root DIR` that is added to the command.
     _Requirements: 8.6_
   - [x] 1.4 Write `tests/test_app_test_script.py` first: copy `local-ci/app-test.sh` into
     `<tmp>/local-ci/` of a temp tree (the script derives the repo root from its own path) and check that it
@@ -162,8 +165,7 @@ and say why one looks wrong.
     `session_key` prints nothing; reads `assistant_text` and falls back to `assistant_response`; invalid input
     exits 0 with no output (a broken hook must not trap the session); state files go under the given root.
     _Requirements: 5.1, 5.2, 5.3, 5.4, 4.2_
-  - [x] 6.2 Write `crosscheck/review.py`, `crosscheck/stop_hook.py` (with `--root`, default
-    `/work/crosscheck`) and the `review-prompt` and `parse-verdict` commands in `cli.py`, with CLI tests.
+  - [x] 6.2 Write `crosscheck/review.py`, `crosscheck/stop_hook.py` (with `--root`, default the repo the script lives in) and the `review-prompt` and `parse-verdict` commands in `cli.py`, with CLI tests.
     _Requirements: 4.2, 5.1, 5.2, 5.3, 5.4, 5.5_
 
 - [x] 7. Workflow script and conductor fallback
@@ -224,7 +226,8 @@ and say why one looks wrong.
     relative and exists. Then, with the owner, run `kirocrew app install <git URL>`, trust, enable, and
     `python3 -m crosscheck.install_guard`. Record the exact agent names Crew shows, whether the page
     appears, and every command that was needed, in `docs/spikes.md` under a new heading "Install". Note that
-    only the repo mounted at `/work/crosscheck` in the crew container is supported. Do not paste any token or
+    only the repo the hook commands resolve to is guarded (IAC-720: the repo the scripts live in, plus any
+    `--also-root`). Do not paste any token or
     credential.
     _Requirements: 13.1, 13.2, 13.3, 13.4_
 
@@ -243,7 +246,7 @@ and say why one looks wrong.
 
 - [ ] 12. Recorded end-to-end run
   - [ ] 12.1 Setup, done by Claude Code before the run and not by a worker, because workers never commit:
-    copy `examples/sample` to `/work/crosscheck/.crosscheck/e2e/sample`, run `git init` there, make one
+    copy `examples/sample` to `<repo root>/.crosscheck/e2e/sample` (`/work/crosscheck/...` in the container), run `git init` there, make one
     baseline commit, create and check out a task branch, and hand it over. The run's `repo` argument is that
     path. Then, with the owner, run the loop for the first sample task there with `reviewer="codex"`. The loop
     and the guard find the repo by walking up from the given path (or the hook event's `cwd`) to the nearest
@@ -257,8 +260,9 @@ and say why one looks wrong.
   - [ ] 13.1 Update `README.md` (what it does, run it, install, the guard, the Experimental marks, limits) and
     write `docs/writeup.md` answering "why route Codex and Claude through Kiro?" with the six reasons from
     `docs/plan.md` section 2, each with its limit and the spike or run evidence by file name. The README
-    states that this version supports only the repo mounted at `/work/crosscheck` in the crew container,
-    that an install elsewhere gets hooks that cannot start, and that the guard then denies every tool call
-    (fail closed). State that nothing merges without approval, that Crosscheck does not commit, and what was
+    states that the root defaults to the repo the scripts live in (IAC-720), so it runs from a Mac checkout and
+    from `/work/crosscheck` in the dev container, that an agent hook runs only from the Crosscheck workspace,
+    and that the guard then denies every tool call
+    (fail closed) when the Hooks-page hook cannot start. State that nothing merges without approval, that Crosscheck does not commit, and what was
     not tested. Quote results only as recorded in `docs/spikes.md`.
     _Requirements: 11.6, 13.3, 13.4, 14.2, 14.3, 14.4_

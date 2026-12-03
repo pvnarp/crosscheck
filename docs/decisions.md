@@ -33,3 +33,13 @@ About section; check coldspot meets that too before submission."
   seccomp profile vendored from Crew (see `container/NOTICE`).
 - Coldspot already has a `LICENSE` that GitHub detects as GPL-3.0. Its repo is still private and
   must be made public before submission.
+
+## 2026-12-02: Configurable root, native Crew (IAC-720)
+
+The owner ordered that Kiro Crew now runs as the native macOS app and the Docker Crew is being retired, so
+Crosscheck must run from the Mac checkout and still work in the dev container at /work/crosscheck.
+
+- The root of the guard, the stop hook and the ledger defaults to the repo the scripts live in. --root
+  overrides it. The guard takes --also-root DIR (repeatable) so one Crew hook can also guard Coldspot.
+- Agent files use commands relative to the session cwd. The installed hook uses the absolute guard path.
+- The crew service stays in compose.yaml until the local compose.override.yaml is removed.

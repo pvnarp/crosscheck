@@ -184,7 +184,9 @@ commit, leak sign-ins or write outside the repo, even though Crew ignores a repo
    scan file content (`content`, `file_text`, `new_str`, `old_str` or patch bodies), so a worker can write
    tests and docs that mention these paths.
 3. THE guard SHALL deny, with exit code 2 and a reason, a file write whose resolved path is outside
-   `/work/crosscheck`, including paths that escape through `..` or a symlink.
+   the repo root (the repo the guard script lives in by default, `--root` overrides) or an extra root given
+   with `--also-root`, including paths that escape through `..` or a symlink. Each extra root SHALL be an
+   absolute, existing directory, else THE guard SHALL exit 2.
 4. THE guard SHALL exit 0 for every other tool call.
 5. IF the guard cannot parse its input or hits an internal error, THEN THE guard SHALL exit 2 (fail closed).
 6. THE Crosscheck app SHALL attach the guard as a `preToolUse` hook on each of its agents, and SHALL provide
@@ -275,9 +277,11 @@ copying files.
 2. WHEN the app is installed and trusted, THE Crosscheck app SHALL register its three agents and its page.
 3. THE README SHALL list the install, trust, enable and guard-install commands in order, and name that the
    backend is third-party code that needs trust.
-4. THE README SHALL state that this version supports only the repo mounted at `/work/crosscheck` in the crew
-   container, because the guard and stop hook commands use that path. IF the app is installed from its git
-   URL at another path, THEN the hooks cannot start and the guard fails closed (denies every tool call).
+4. THE README SHALL state that the root defaults to the repo the scripts live in, so the app runs from a
+   Mac checkout and from `/work/crosscheck` in the dev container, and that `--root` and `--also-root`
+   change what the guard allows. Agent hook commands are relative to the session cwd, so a session must run
+   from the Crosscheck workspace. IF the hook cannot start, THEN the guard fails closed (denies every tool
+   call) on the Hooks page, and the agent hook fails as kiro-cli does.
 
 ### Requirement 14: Sample spec, README and writeup
 

@@ -258,7 +258,10 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(backend.ledger_path({"CROSSCHECK_LEDGER": "/tmp/x.jsonl"}), "/tmp/x.jsonl")
 
     def test_ledger_path_default(self):
-        self.assertEqual(backend.ledger_path({}), "/work/crosscheck/.crosscheck/ledger.jsonl")
+        # IAC-720: the default follows the repo the module lives in, not the fixed /work/crosscheck path.
+        # Only the expected value changed.
+        repo_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        self.assertEqual(backend.ledger_path({}), os.path.join(repo_root, ".crosscheck", "ledger.jsonl"))
 
     def test_port_comes_from_port_env_and_bad_values_raise(self):
         self.assertEqual(backend.port_from({"PORT": "5123"}), 5123)

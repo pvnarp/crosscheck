@@ -8,12 +8,12 @@
     "preToolUse": [
       {
         "matcher": "*",
-        "command": "python3 /work/crosscheck/crosscheck/guard.py"
+        "command": "python3 crosscheck/guard.py"
       }
     ],
     "stop": [
       {
-        "command": "python3 /work/crosscheck/crosscheck/stop_hook.py"
+        "command": "python3 crosscheck/stop_hook.py"
       }
     ]
   }

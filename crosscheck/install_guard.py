@@ -1,20 +1,35 @@
 """Add the Crosscheck guard to the Crew Hooks page file, idempotently.
 
-Usage: python3 -m crosscheck.install_guard [--hooks-file PATH]
+Usage: python3 -m crosscheck.install_guard [--hooks-file PATH] [--also-root DIR]...
 """
 import json
 import os
+import shlex
 import sys
 import tempfile
 
 NAME = "crosscheck-guard"
-ENTRY = {
-    "name": NAME,
-    "event": "PreToolUse",
-    "matcher": "*",
-    "timeout": 10,
-    "command": "python3 /work/crosscheck/crosscheck/guard.py",
-}
+
+
+def entry(also_roots=()):
+    """The hook entry. The command holds the absolute path of the guard.py this checkout ships with (IAC-720).
+
+    Each also root (an absolute, existing directory) is added as --also-root, so one hook can guard
+    sibling repos.
+    """
+    from crosscheck import repo
+
+    guard = os.path.join(os.path.dirname(os.path.realpath(__file__)), "guard.py")
+    command = "python3 " + shlex.quote(guard)
+    for root in repo.extra_roots(also_roots):
+        command += " --also-root " + shlex.quote(root)
+    return {
+        "name": NAME,
+        "event": "PreToolUse",
+        "matcher": "*",
+        "timeout": 10,
+        "command": command,
+    }
 
 
 class _BadConstant(ValueError):
@@ -29,8 +44,9 @@ def default_path():
     return os.path.join(os.path.expanduser("~"), ".kiro", "crew", "hooks.json")
 
 
-def install(path):
-    """Write the entry. Raise ValueError if the file exists and is not usable."""
+def install(path, also_roots=()):
+    """Write the entry. Raise ValueError if the file exists and is not usable, or an also root is bad."""
+    new_entry = entry(also_roots)
     data = {"hooks": []}
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as fh:
@@ -45,7 +61,7 @@ def install(path):
         if not isinstance(data["hooks"], list):
             raise ValueError("%s: 'hooks' is not a list" % path)
     data["hooks"] = [h for h in data["hooks"] if not (isinstance(h, dict) and h.get("name") == NAME)]
-    data["hooks"].append(dict(ENTRY))
+    data["hooks"].append(new_entry)
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".hooks-", suffix=".tmp")
@@ -63,14 +79,22 @@ def install(path):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     path = default_path()
-    if "--hooks-file" in argv:
-        i = argv.index("--hooks-file")
-        if i + 1 >= len(argv):
-            sys.stderr.write("--hooks-file needs a path\n")
-            return 2
-        path = argv[i + 1]
+    also_roots = []
+    i = 0
+    while i < len(argv):
+        if argv[i] in ("--hooks-file", "--also-root"):
+            if i + 1 >= len(argv):
+                sys.stderr.write("%s needs a value\n" % argv[i])
+                return 2
+            if argv[i] == "--hooks-file":
+                path = argv[i + 1]
+            else:
+                also_roots.append(argv[i + 1])
+            i += 2
+        else:
+            i += 1
     try:
-        install(path)
+        install(path, also_roots)
     except (ValueError, OSError) as exc:
         sys.stderr.write("install_guard: %s. Nothing changed.\n" % exc)
         return 1

@@ -18,9 +18,9 @@ if __package__ in (None, ""):
     # Started as a script by the gateway: put the app root on the path so `crosscheck` imports.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from crosscheck import ledger  # noqa: E402
+from crosscheck import ledger, repo  # noqa: E402
 
-DEFAULT_LEDGER = "/work/crosscheck/.crosscheck/ledger.jsonl"
+DEFAULT_LEDGER = os.path.join(repo.default_root(), ".crosscheck", "ledger.jsonl")
 PROXY_HEADER = "X-KiroCrew-Proxy"
 MAX_SKEW = 60
 MAX_BODY = 65536

@@ -14,8 +14,10 @@ from crosscheck.gate_step import list_files
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EM = "\u2014"
 EN = "\u2013"
-GUARD_CMD = "python3 /work/crosscheck/crosscheck/guard.py"
-STOP_CMD = "python3 /work/crosscheck/crosscheck/stop_hook.py"
+# IAC-720: the owner made the root configurable, so the agent hook commands are relative to the session
+# cwd (the Crosscheck workspace) instead of the fixed /work/crosscheck path. Only the expectation changed.
+GUARD_CMD = "python3 crosscheck/guard.py"
+STOP_CMD = "python3 crosscheck/stop_hook.py"
 AGENT_FILES = [
     "agents/crosscheck-builder.json",
     "agents/crosscheck-reviewer.json",

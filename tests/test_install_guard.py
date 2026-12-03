@@ -2,13 +2,17 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import unittest
 
 from crosscheck import install_guard
 
-COMMAND = "python3 /work/crosscheck/crosscheck/guard.py"
+# IAC-720: the owner made the root configurable. The installed command now holds the absolute path of the
+# guard.py this checkout ships with, not the fixed /work/crosscheck path. Only the expectation changed.
+COMMAND = "python3 " + shlex.quote(os.path.join(
+    os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "crosscheck", "guard.py"))
 
 
 class InstallGuardTest(unittest.TestCase):
