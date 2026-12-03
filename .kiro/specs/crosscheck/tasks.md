@@ -223,11 +223,11 @@ and say why one looks wrong.
 
 - [ ] 10. Install from the git URL
   - [ ] 10.1 Add a `test_manifest.py` check that `app.json` is at the repo root and every referenced path is
-    relative and exists. Then, with the owner, run `kirocrew app install <git URL>`, trust, enable, and
-    `python3 -m crosscheck.install_guard`. Record the exact agent names Crew shows, whether the page
+    relative and exists. Then, with the owner, run `kirocrew app install <git URL>`, trust, enable. The Hooks-page installer
+    `python3 -m crosscheck.install_guard` is optional and the owner does not use it. Record the exact agent names Crew shows, whether the page
     appears, and every command that was needed, in `docs/spikes.md` under a new heading "Install". Note that
-    only the repo the hook commands resolve to is guarded (IAC-720: the repo the scripts live in, plus any
-    `--also-root`). Do not paste any token or
+    only the roots named in the agent hook commands are guarded (IAC-720 round 3: the owner's explicit
+    `--root` and `--also-root`). Do not paste any token or
     credential.
     _Requirements: 13.1, 13.2, 13.3, 13.4_
 
@@ -261,8 +261,10 @@ and say why one looks wrong.
     write `docs/writeup.md` answering "why route Codex and Claude through Kiro?" with the six reasons from
     `docs/plan.md` section 2, each with its limit and the spike or run evidence by file name. The README
     states that the root defaults to the repo the scripts live in (IAC-720), so it runs from a Mac checkout and
-    from `/work/crosscheck` in the dev container, that an agent hook runs only from the Crosscheck workspace,
-    and that the guard then denies every tool call
-    (fail closed) when the Hooks-page hook cannot start. State that nothing merges without approval, that Crosscheck does not commit, and what was
+    from `/work/crosscheck` in the dev container, that the agent hooks run the installed copy through
+    `{APP_ROOT}` with the owner's explicit roots, that the workflow requires `app_dir`, and the accepted
+    limits: a single quote in the install path breaks the hook quoting, the Claude Code and Codex harnesses
+    (Experimental) do not run spec `preToolUse` hooks, and a spec hook that crashes or times out only warns
+    in Crew. State that nothing merges without approval, that Crosscheck does not commit, and what was
     not tested. Quote results only as recorded in `docs/spikes.md`.
     _Requirements: 11.6, 13.3, 13.4, 14.2, 14.3, 14.4_

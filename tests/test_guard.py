@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from crosscheck import guard
 
@@ -1050,6 +1051,73 @@ class GlobExpansionTest(Base):
         for i in range(guard.MAX_GLOB_MATCHES):
             open(os.path.join(self.root, "g%d.txt" % i), "w").close()
         self.allow(sh("cat g*.txt"))
+
+    def make_loop(self, n=3):
+        """root holds n symlinks back to root, so every extra wildcard component multiplies the walk."""
+        for i in range(n):
+            os.symlink(self.root, os.path.join(self.root, "l%d" % i))
+
+    def test_branching_walk_over_injected_entry_budget_denied(self):
+        self.make_loop()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 100, create=True):
+            allow, reason = self.decide(sh("cat " + "*/" * 6 + "nomatch"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_branching_walk_over_default_entry_budget_denied(self):
+        self.make_loop()
+        allow, reason = self.decide(sh("cat " + "*/" * 10 + "nomatch"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_walk_over_injected_time_budget_denied(self):
+        os.makedirs(os.path.join(self.root, "sub"))
+        with mock.patch.object(guard, "GLOB_SECONDS", 0, create=True):
+            allow, reason = self.decide(sh("cat s*/*"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_walk_within_budget_allowed(self):
+        os.makedirs(os.path.join(self.root, "sub"))
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 100, create=True):
+            self.allow(sh("cat s*/*"))
+
+    def test_glob_then_dotdot_through_symlink_denied(self):
+        kiro, _ = self.make_signin()
+        os.symlink(kiro, os.path.join(self.root, "cache"))
+        for c in ["cat ca*/../kiro-cli/fake.json", "cat cache/../kiro-cli/fake.json",
+                  "cat c?che/../kiro-cli/fake.*", "cat ./ca*/../kiro-cli/*"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+
+    def test_dotdot_without_symlink_stays_allowed(self):
+        self.make_signin()
+        os.makedirs(os.path.join(self.root, "sub"))
+        with open(os.path.join(self.root, "a.txt"), "w") as fh:
+            fh.write("x")
+        self.allow(sh("cat su*/../a.txt"))
+        self.allow(sh("cat sub/../a.txt"))
+
+    def test_glob_character_in_cwd_is_literal(self):
+        _, auth = self.make_signin()
+        cwd = os.path.join(self.root, "reports[1]")
+        os.makedirs(cwd)
+        os.link(auth, os.path.join(cwd, "cached-auth"))
+        for c in ["cat cached-*", "cat cached-?uth"]:
+            with self.subTest(c=c):
+                event = sh(c)
+                event["cwd"] = cwd
+                self.deny(event)
+
+    def test_plain_glob_in_cwd_with_glob_character_allowed(self):
+        self.make_signin()
+        cwd = os.path.join(self.root, "reports[1]")
+        os.makedirs(cwd)
+        with open(os.path.join(cwd, "a.txt"), "w") as fh:
+            fh.write("x")
+        event = sh("cat *.txt")
+        event["cwd"] = cwd
+        self.allow(event)
 
     def test_hidden_files_need_a_dot(self):
         _, auth = self.make_signin()

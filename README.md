@@ -34,6 +34,11 @@ hook then exits non-zero and denies the call (fails closed), and the stop hook g
 The reviewer keeps a stop hook, `python3 '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'`. The
 installed copy runs and its retry counts stay in the app data folder.
 
+Limits: the Claude Code and Codex harnesses (Experimental) do not run spec `preToolUse` hooks, so the guard
+is not in force for them. In Crew a spec hook that crashes or times out only warns and the call goes through.
+Crew's default spec hook timeout is 30 seconds and the agent files set none, so the guard expands a glob
+operand within a budget (1000 matches, 20000 directory entries, 2 seconds) and denies past it.
+
 The workflow needs an explicit `app_dir` argument (the absolute path of the installed Crosscheck app). The
 conductor must pass it. Without it the workflow ends `needs_human` (`app_dir_required`) before running a command.
 

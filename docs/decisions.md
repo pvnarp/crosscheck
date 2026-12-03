@@ -42,6 +42,7 @@ Crosscheck must run from the Mac checkout and still work in the dev container at
 - The root of the guard, the stop hook and the ledger defaults to the repo the scripts live in. --root
   overrides it. The guard takes --also-root DIR (repeatable) so one Crew hook can also guard Coldspot.
 - Agent files use commands relative to the session cwd. The installed hook uses the absolute guard path.
+  (Superseded in round 1 and round 3: the agent hooks run the installed copy through `{APP_ROOT}`.)
 - The crew service stays in compose.yaml until the local compose.override.yaml is removed.
 
 ### Review fix round 1 (IAC-720)
@@ -86,7 +87,8 @@ Crosscheck and Coldspot as explicit roots."
 ### Review fix round 4 (IAC-720)
 
 - Every path operand with a glob character (`*`, `?`, `[`) is expanded with the standard library `glob`
-  module against the same base the guard uses for relative paths. A dot name matches only a dot pattern, as in
+  module against the same base the guard uses for relative paths. (Round 5 replaced `glob` with the guard's
+  own expansion, see below.) A dot name matches only a dot pattern, as in
   the shell, and `**` is not recursive. Each match gets the folded and `samefile` sign-in checks, so
   `cat ca*/fake.json` through an alias folder and `cat cached-*` onto a hard link are denied.
 - More than 1000 matches is denied with a reason (fail closed). A pattern that cannot be expanded keeps the
@@ -94,3 +96,19 @@ Crosscheck and Coldspot as explicit roots."
 - Accepted quoting limit (owner's conductor decision, P3): the agent hook paths are single quoted, and an
   install path that itself holds a single quote can break out of the quotes. Crew computes `{APP_ROOT}` and
   `{APP_DATA}` from the app name (`~/.kiro/crew/apps/crosscheck`), so an agent cannot choose that path.
+
+### Review fix round 5 (IAC-720)
+
+- The guard expands a glob operand itself, component by component with `os.scandir` and `fnmatch`, from the
+  original operand. `..` is not normalized away: it goes through the real, possibly symlinked, folder a
+  wildcard matched, as the shell does, so `ca*/../kiro-cli/fake.json` and `cache/../kiro-cli/fake.json` are
+  denied. A relative operand starts at the literal base, so a cwd named `reports[1]` is not a pattern.
+- Budgets, fail closed with a reason: 1000 matches, 20000 directory entries listed, 2 seconds of expansion.
+  Crew's default spec hook timeout is 30 seconds (`HOOK_TIMEOUT_DEFAULT` in `kiro_crew/hooks.py`, maximum 300)
+  and the agent files set none. A call goes through when a spec hook times out, so the guard stops itself first.
+  Broad legitimate patterns can be denied. A single `scandir` call on a stalled filesystem is not bounded.
+- Spec text (design, requirements, tasks) and the README now describe the final design: per-agent hooks that
+  run the installed copy through `{APP_ROOT}` with explicit roots, stop hook state under `{APP_DATA}`,
+  `app_dir` required. Accepted limits: a single quote in the install path, the Claude Code and Codex
+  harnesses (Experimental) do not run spec `preToolUse` hooks, and a spec hook crash or timeout only warns in
+  Crew.

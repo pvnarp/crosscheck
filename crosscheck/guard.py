@@ -11,10 +11,13 @@ the Kelvin sign and NFC against NFD spellings meet). On any filesystem, a path t
 with each existing sign-in path by os.path.samefile, which catches hard links and any alias the filesystem
 merges. For a path with a glob, the literal ancestors (every component before the first glob character) get
 the same check, so `cache/*` through a symlink to a sign-in folder is denied.
-Every path operand with a glob character is also expanded with glob.iglob against the same base (a dot
-name matches only a dot pattern, ** is not recursive) and each match gets the same checks, so `ca*/fake.json`
-and `cached-*` are denied when they reach a sign-in file. More than 1000 matches is denied. A pattern that
-cannot be expanded keeps the earlier decision.
+Every path operand with a glob character is also expanded, component by component with os.scandir and
+fnmatch, from the original operand and a literal base (a glob character in the cwd is not a pattern, `..`
+goes through the real folder a wildcard matched, a dot name matches only a dot pattern, ** is not
+recursive). Each match gets the same checks, so `ca*/fake.json`, `ca*/../kiro-cli/x` and `cached-*` are
+denied when they reach a sign-in file. More than 1000 matches, more than 20000 directory entries listed or
+more than 2 seconds of expansion is denied (Crew's default spec hook timeout is 30 seconds, and a call goes
+through when a spec hook times out). A pattern that cannot be expanded keeps the earlier decision.
 Accepted limit (owner decision, IAC-720 P3): the agent hook paths in the agent specs are single quoted, so an
 install path that itself holds a single quote can break out of the quotes. Crew computes {APP_ROOT} and
 {APP_DATA} from the app name (~/.kiro/crew/apps/crosscheck), so an agent cannot choose that path.
@@ -33,14 +36,13 @@ Shell commands are first syntax checked with `bash -n`, which runs nothing. bash
 without it every shell call is denied.
 """
 import fnmatch
-import glob
-import itertools
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import time
 import unicodedata
 
 if __package__ in (None, ""):
@@ -75,6 +77,11 @@ SAFE_REDIRECT_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
 CLUSTER_RE = re.compile(r"^-[A-Za-z]+$")
 GLOB_CHARS = "*?["
 MAX_GLOB_MATCHES = 1000
+# Expansion budgets. Crew's default spec hook timeout is 30 seconds (HOOK_TIMEOUT_DEFAULT in kiro_crew
+# hooks.py, max 300) and the agent files set none. Past either budget the guard denies, well before the
+# timeout, because Crew lets a call through when a spec hook times out.
+MAX_GLOB_ENTRIES = 20000
+GLOB_SECONDS = 2.0
 # Short options whose value may be attached (git log -Sfoo): letters after them are the value, not flags.
 VALUE_SHORT = "SGLOe"
 ALT_REPO_OPTS = ("--git-dir", "--work-tree")
@@ -243,23 +250,68 @@ def _same_file_as_signin(path, ctx, literal=False):
         probe = parent
 
 
-def _glob_matches_signin(path, ctx):
-    """Expand a glob path as the shell would and check each match as a sign-in path.
+def _expand_operand(operand, base):
+    """Expand a glob operand the way the shell does, component by component, and return the matches.
 
-    Uses glob.iglob against the path (already joined to the guard's base), so a name starting with a dot
-    matches only a pattern part that starts with a dot, and ** acts as * (the guard does not treat it
-    recursively). More than MAX_GLOB_MATCHES matches is denied (fail closed). A pattern that cannot be
-    expanded keeps the earlier decision.
+    operand is the original text (never normalized). A relative operand starts at base, which stays
+    literal: a glob character in the base folder is not a pattern. A `..` component is kept as a name, so
+    the filesystem resolves it through the real, possibly symlinked, folder a wildcard matched. A dot name
+    matches only a pattern part that starts with a dot, and ** acts as *. Each entry listed counts against
+    MAX_GLOB_ENTRIES and the whole expansion against GLOB_SECONDS; more than MAX_GLOB_MATCHES matches or
+    either budget spent is denied (fail closed). A folder that cannot be listed is skipped.
     """
-    if "\0" in path:
+    shown = operand if os.path.isabs(operand) else os.path.join(base or "", operand)
+    deadline = time.monotonic() + GLOB_SECONDS
+    visited = 0
+
+    def too_many():
+        return _Malformed("the glob %s needs more than %d directory entries or %s seconds to expand, "
+                          "too many to check" % (shown, MAX_GLOB_ENTRIES, GLOB_SECONDS))
+
+    parts = [p for p in operand.split("/") if p not in ("", ".")]
+    frontier = ["/" if os.path.isabs(operand) else (base or ".")]
+    for index, part in enumerate(parts):
+        last = index == len(parts) - 1
+        nxt = []
+        for cur in frontier:
+            if not any(ch in part for ch in GLOB_CHARS):
+                nxt.append(os.path.join(cur, part))
+                continue
+            try:
+                entries = os.scandir(cur)
+            except (OSError, ValueError):
+                continue
+            with entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > MAX_GLOB_ENTRIES or time.monotonic() > deadline:
+                        raise too_many()
+                    name = entry.name
+                    if name.startswith(".") and not part.startswith("."):
+                        continue
+                    if not fnmatch.fnmatchcase(name, part):
+                        continue
+                    try:
+                        if not last and not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    nxt.append(os.path.join(cur, name))
+                    if len(nxt) > MAX_GLOB_MATCHES:
+                        raise _Malformed("the glob %s matches more than %d paths, too many to check"
+                                         % (shown, MAX_GLOB_MATCHES))
+        frontier = nxt
+    return [p for p in frontier if os.path.lexists(p)]
+
+
+def _glob_matches_signin(operand, base, ctx):
+    """Expand a glob operand (see _expand_operand) and check each match as a sign-in path.
+
+    A pattern that cannot be expanded keeps the earlier decision.
+    """
+    if "\0" in operand or (base and "\0" in base):
         return False
-    try:
-        matches = list(itertools.islice(glob.iglob(path, recursive=False), MAX_GLOB_MATCHES + 1))
-    except (OSError, ValueError, re.error):
-        return False
-    if len(matches) > MAX_GLOB_MATCHES:
-        raise _Malformed("the glob %s matches more than %d paths, too many to check" % (path, MAX_GLOB_MATCHES))
-    for match in matches:
+    for match in _expand_operand(operand, base):
         if _same_file_as_signin(match, ctx, literal=True):
             return True
         folded = {ctx.fold(os.path.normpath(match)), ctx.fold(os.path.realpath(match))}
@@ -269,25 +321,31 @@ def _glob_matches_signin(path, ctx):
     return False
 
 
-def _signin_path(path, ctx):
-    """True if an absolute, expanded path is, is inside, or could glob to a sign-in file."""
-    path = os.path.normpath(path)
-    if _same_file_as_signin(path, ctx):
+def _signin_path(operand, ctx, base=None):
+    """True if an expanded path operand is, is inside, or could glob to a sign-in file.
+
+    A relative operand is read against base, which stays literal. The operand is not normalized before
+    it is expanded or probed: `..` after a symlink goes through the real folder, as the shell does.
+    """
+    has_glob = any(ch in operand for ch in GLOB_CHARS)
+    full = operand if os.path.isabs(operand) else os.path.join(base or "", operand)
+    lit = _literal_prefix(operand)
+    lit_full = lit if os.path.isabs(lit) else os.path.join(base or "", lit)
+    if _same_file_as_signin(lit_full, ctx, literal=True):
         return True
-    variants = {path}
-    if not any(ch in path for ch in GLOB_CHARS):
-        variants.add(os.path.realpath(path))
-    else:
+    if has_glob:
         # A glob: its literal ancestors still resolve through symlinks, and must not be a sign-in path.
-        variants.add(os.path.realpath(_literal_prefix(path)))
+        variants = {os.path.normpath(full), os.path.realpath(lit_full)}
+    else:
+        variants = {os.path.normpath(full), os.path.realpath(full)}
     variants = {ctx.fold(p) for p in variants}
     for t in _signin_targets(ctx):
         for p in variants:
             if p == t or p.startswith(t + "/"):
                 return True
-            if any(ch in p for ch in GLOB_CHARS) and (fnmatch.fnmatchcase(t, p) or fnmatch.fnmatchcase(t + "/x", p)):
+            if has_glob and (fnmatch.fnmatchcase(t, p) or fnmatch.fnmatchcase(t + "/x", p)):
                 return True
-    if any(ch in path for ch in GLOB_CHARS) and _glob_matches_signin(path, ctx):
+    if has_glob and _glob_matches_signin(operand, base, ctx):
         return True
     return False
 
@@ -314,7 +372,7 @@ def _signin_token(tok, st, ctx):
                 if b is None:
                     if _signin_tail(e, ctx):
                         return True
-                elif _signin_path(os.path.join(b, e), ctx):
+                elif _signin_path(e, ctx, b):
                     return True
     return False
 

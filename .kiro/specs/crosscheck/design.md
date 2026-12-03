@@ -176,14 +176,23 @@ Hooks-page `PreToolUse` hook does run on a Claude Code permission request. So th
 ways, and spike S3 records what actually fires.
 
 1. **Agent specs.** Each Crosscheck agent has `"hooks": {"preToolUse": [{"matcher": "*", "command":
-   "python3 crosscheck/guard.py"}]}`. The path is relative to the session cwd, because an agent JSON cannot
-   compute a path, so it works when Crew runs the agent from the Crosscheck workspace (checkout or
-   container). This travels with the app.
-2. **Hooks page.** `python3 -m crosscheck.install_guard [--also-root DIR]...` adds an entry named
-   `crosscheck-guard` (event `PreToolUse`, matcher `*`, timeout 10) to the `hooks` list in
+   "python3 '{APP_ROOT}/crosscheck/guard.py' --root '<crosscheck checkout>' --also-root '<coldspot checkout>'"}]}`
+   (owner decision, IAC-720 round 3). Crew fills `{APP_ROOT}` (and `{APP_DATA}`) when it registers the agent
+   and runs the command with `/bin/sh -c`, so the trusted installed copy runs, whatever the session cwd is,
+   and the two roots are the owner's explicit Mac paths (another machine edits them in the three agent
+   files). The paths are single quoted. This travels with the app.
+2. **Hooks page (optional, not used by the owner).** `python3 -m crosscheck.install_guard [--also-root DIR]...`
+   adds an entry named `crosscheck-guard` (event `PreToolUse`, matcher `*`, timeout 10) to the `hooks` list in
    `~/.kiro/crew/hooks.json`, replacing an entry of the same name, and refuses to touch a file that is not
-   valid JSON. Its command holds the absolute path of the `guard.py` it ships with, so an install on the Mac
-   gets the Mac path. This covers every Crew session, and `--also-root` lets one hook guard sibling repos.
+   valid JSON. Its command holds the absolute path of the `guard.py` it ships with. The owner dropped the global
+   hook and the session map, so the installer has no scope flag.
+
+Accepted limits: a single quote in the install path breaks out of the quoting (Crew computes the path from the
+app name, so an agent cannot choose it). The Claude Code and Codex harnesses (Experimental) do not run spec
+`preToolUse` hooks, so the guard is not in force there. In Crew a spec hook that crashes or times out only
+warns and the call goes through. The default spec hook timeout is 30 seconds (`HOOK_TIMEOUT_DEFAULT` in
+`kiro_crew/hooks.py`, maximum 300) and the agent files set none, so the guard bounds its own glob expansion:
+a budget of 20000 directory entries listed and 2 seconds, past which it denies.
 
 Hook input is the event JSON on stdin (`tool_name`, `tool_input`, `session_key`, and `cwd` when present). Hooks
 run with an allowlisted environment, so the guard takes its settings from argv (`--root`, `--also-root`,
@@ -225,11 +234,12 @@ spike S3 decides which harnesses it reaches.
   findings. Anything else returns `none` with the whole text as findings. A verdict line in the middle of the
   text does not count.
 - **Stop hook.** The reviewer agent has `"hooks": {"stop": [{"command": "python3
-  crosscheck/stop_hook.py"}]}`. It reads the Stop event from stdin (`assistant_text`, with
+  '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'"}]}`. It reads the Stop event from stdin (`assistant_text`, with
   `assistant_response` as the kiro-cli spelling). If the last non-empty line is a verdict line it exits 0 with
   no output. Otherwise it prints `{"decision": "block", "reason": "End your review with the line VERDICT: PASS
   or VERDICT: NEEDS_CHANGES."}` and exits 0. It counts blocks per `session_key` in
-  `<root>/.crosscheck/stop-count/<session_key>` and, after two blocks, exits 0 with no output so the session
+  `<root>/.crosscheck/stop-count/<session_key>`, where root is `{APP_DATA}` (the app data folder, not the
+  installed copy or the target repo), and, after two blocks, exits 0 with no output so the session
   cannot loop. Ordinary exit 0 output is ignored by Crew, so logging never continues a session.
 - **Backstop.** The Stop hook is not trusted alone. The loop parses the final text itself, sends one
   follow-up if the verdict is missing, and ends `needs_human` if it is still missing. Whether Stop hooks fire
@@ -323,17 +333,16 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
 
 The root defaults to the repo the scripts live in (the parent of the `crosscheck/` folder, resolved with
 realpath), so the same checkout works at `/work/crosscheck` in the dev container and at any Mac path. The
-guard, stop hook, backend ledger default and installed hook command all follow it, and `--root` overrides it.
-The workflow takes `app_dir` from its args and passes no `cwd` when it is absent. Agent hook commands are
-relative to the session cwd, so they work only when Crew runs the agent from the Crosscheck workspace. From
-another cwd the hook cannot start, and Crew's treatment of a failed hook command is not verified here. The
-Hooks-page entry, which has an absolute path, is the one that guards other repos.
+guard, stop hook and backend ledger defaults follow it, and `--root` overrides it. The agent hooks do not rely
+on that default: they run the installed copy through `{APP_ROOT}` and pass the owner's explicit roots. The
+workflow requires `app_dir` (the absolute path of the installed app) in its args and ends `needs_human` with
+reason `app_dir_required` without it, so it never runs a command from the session cwd.
 
 `app.json` sits at the repo root. The owner runs, in order: `kirocrew app install <git URL>`, trust the app in
 the App Store or Settings (an untrusted third-party app cannot be enabled), `kirocrew app enable crosscheck`,
-then `python3 -m crosscheck.install_guard`. The installed copy of the app is separate from the mounted repo,
-so after changes the owner runs `kirocrew app update crosscheck`. The guard commands in the agent specs use
-the mounted repo path, which is the only layout this version supports. App agents register under the app's
+then optionally `python3 -m crosscheck.install_guard` (the owner does not use it). The installed copy of the app is separate from the mounted repo,
+so after changes the owner runs `kirocrew app update crosscheck`. The guard commands in the agent specs run
+the installed copy through `{APP_ROOT}` and name the owner's roots, so they work from any session cwd. App agents register under the app's
 namespace, so the install task records the exact agent names Crew shows and uses them in `agent=`.
 
 ## Error handling
