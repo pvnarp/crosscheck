@@ -193,9 +193,26 @@ class ManifestTest(unittest.TestCase):
             self.assertIsInstance(app.get(key), str, key)
             self.assertTrue(app[key].strip(), key)
 
-    def test_app_json_leaves_out_ui_entry_until_task_9_3(self):
-        app = load_json("app.json")
-        self.assertNotIn("entry", app.get("ui") or {})
+    def test_ui_entry_is_relative_to_ui_and_exists(self):
+        entry = (load_json("app.json").get("ui") or {}).get("entry")
+        self.assertEqual(entry, "index.mjs")
+        self.assertFalse(os.path.isabs(entry))
+        self.assertNotIn("..", entry.split("/"))
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "ui", entry)))
+        self.assertIn(os.path.join("ui", entry), named_paths(load_json("app.json")))
+
+    def test_ui_module_exports_the_mount_function_by_text(self):
+        with open(os.path.join(ROOT, "ui", "index.mjs"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertRegex(text, r"(?m)^export (async )?function mount\(")
+        self.assertNotIn("innerHTML", text)
+        self.assertNotIn("outerHTML", text)
+        self.assertIn("textContent", text)
+        self.assertIn("requested", text)
+        self.assertIn("/api/ledger", text)
+        pages = (load_json("app.json").get("ui") or {}).get("pages") or []
+        for page in pages:
+            self.assertIn(page.get("mountFunction", "mount"), ("mount",))
 
     def test_backend_entry_point_exists_and_is_declared_as_designed(self):
         backend = load_json("app.json").get("backend")

@@ -15,6 +15,7 @@
     "type": "python"
   },
   "ui": {
+    "entry": "index.mjs",
     "pages": [
       {
         "route": "/apps/crosscheck",

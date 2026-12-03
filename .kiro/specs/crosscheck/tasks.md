@@ -221,6 +221,18 @@ and say why one looks wrong.
     lines and record what was seen. If the host rejects a hand-written module, stop and ask the owner before
     adding a build toolchain.
     _Requirements: 10.1, 10.2, 10.3, 10.5_
+    - Built: `ui/index.mjs` exports `mount(container)` and returns a cleanup function; `app.json` has
+      `ui.entry` = `index.mjs` (relative to `ui/`). It fetches `/apps/crosscheck/api/ledger` and
+      `/apps/crosscheck/api/ledger/<task>` through the gateway proxy, which signs and forwards them to the
+      backend routes `/api/ledger` and `/api/ledger/<task>`.
+    - Manual check, still to do after task 10.1 installs the app (leave 9.3 unticked until recorded): (1) append
+      sample ledger lines to `.crosscheck/ledger.jsonl` (one `run_started`, a `gate` step, a `review` step with
+      findings, an `approval` and a `run_finished`; plus one garbage line); (2) open `/apps/crosscheck` in Crew
+      and confirm the list shows the task with outcome, gate, verdict and credits, and a skipped-lines note;
+      (3) click the task and confirm steps (harness and model labelled "requested"), gate tail, findings and
+      approval show; (4) empty or delete the ledger and reload: an empty state, not an error; (5) put
+      `<b>x</b>` in a finding and confirm it shows as literal text; (6) record what was seen in `docs/spikes.md`.
+      If the host does not call `mount` with a DOM element, record the signature it passes and stop.
 
 - [ ] 10. Install from the git URL
   - [ ] 10.1 Add a `test_manifest.py` check that `app.json` is at the repo root and every referenced path is
