@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from crosscheck import guard
 
@@ -1000,6 +1001,202 @@ class FailOpenTest(Base):
                 self.deny({"tool_name": tool, "tool_input": {"path": self.out()}})
                 self.deny({"tool_name": tool, "tool_input": {"file_path": "/tmp/x.txt"}})
                 self.allow({"tool_name": tool, "tool_input": {"path": os.path.join(self.root, "a.txt")}})
+
+
+class GlobExpansionTest(Base):
+    """IAC-720 round 4: a glob operand is expanded and every match is checked as a sign-in path."""
+
+    def make_signin(self):
+        kiro = os.path.join(self.home, ".local", "share", "kiro-cli")
+        os.makedirs(kiro)
+        with open(os.path.join(kiro, "fake.json"), "w") as fh:
+            fh.write("{}")
+        os.makedirs(os.path.join(self.home, ".codex"))
+        auth = os.path.join(self.home, ".codex", "auth.json")
+        with open(auth, "w") as fh:
+            fh.write("{}")
+        return kiro, auth
+
+    def test_glob_through_symlink_to_signin_folder_denied(self):
+        kiro, _ = self.make_signin()
+        os.symlink(kiro, os.path.join(self.root, "cache"))
+        for c in ["cat ca*/fake.json", "cat cache*/fake.*", "cat [c]ache/*", "cat c?che/fake.json"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+
+    def test_glob_to_hard_link_of_signin_file_denied(self):
+        _, auth = self.make_signin()
+        os.link(auth, os.path.join(self.root, "cached-auth"))
+        self.deny(sh("cat cached-auth"))
+        self.deny(sh("cat cached-*"))
+        self.deny(sh("cat cached-?uth"))
+
+    def test_plain_glob_without_alias_allowed(self):
+        self.make_signin()
+        with open(os.path.join(self.root, "a.txt"), "w") as fh:
+            fh.write("x")
+        os.makedirs(os.path.join(self.root, "sub"))
+        self.allow(sh("cat *.txt"))
+        self.allow(sh("cat s*/*"))
+        self.allow(sh("ls [a-z]*"))
+
+    def test_glob_over_cap_denied(self):
+        for i in range(guard.MAX_GLOB_MATCHES + 1):
+            open(os.path.join(self.root, "f%d.txt" % i), "w").close()
+        allow, reason = self.decide(sh("cat f*.txt"))
+        self.assertFalse(allow)
+        self.assertIn("matches more than", reason)
+
+    def test_glob_at_cap_allowed(self):
+        for i in range(guard.MAX_GLOB_MATCHES):
+            open(os.path.join(self.root, "g%d.txt" % i), "w").close()
+        self.allow(sh("cat g*.txt"))
+
+    def make_loop(self, n=3):
+        """root holds n symlinks back to root, so every extra wildcard component multiplies the walk."""
+        for i in range(n):
+            os.symlink(self.root, os.path.join(self.root, "l%d" % i))
+
+    def test_branching_walk_over_injected_entry_budget_denied(self):
+        self.make_loop()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 100, create=True):
+            allow, reason = self.decide(sh("cat " + "*/" * 6 + "nomatch"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_branching_walk_over_default_entry_budget_denied(self):
+        self.make_loop()
+        allow, reason = self.decide(sh("cat " + "*/" * 10 + "nomatch"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_walk_over_injected_time_budget_denied(self):
+        os.makedirs(os.path.join(self.root, "sub"))
+        with mock.patch.object(guard, "GLOB_SECONDS", 0, create=True):
+            allow, reason = self.decide(sh("cat s*/*"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def make_wide(self, names=("a", "b", "c"), count=20):
+        for name in names:
+            os.makedirs(os.path.join(self.root, name))
+            for i in range(count):
+                open(os.path.join(self.root, name, "f%d" % i), "w").close()
+
+    def test_entry_budget_is_shared_across_operands(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 30, create=True):
+            self.allow(sh("cat a/*"))
+            allow, reason = self.decide(sh("cat a/* b/*"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_entry_budget_is_shared_across_segments_and_nested_analysis(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 30, create=True):
+            for c in ["cat a/*; cat b/*", "echo $(cat a/*) $(cat b/*)", "cat a/* && bash -c 'cat b/*'",
+                      "(cat a/*) | cat b/*"]:
+                with self.subTest(c=c):
+                    allow, reason = self.decide(sh(c))
+                    self.assertFalse(allow)
+                    self.assertIn("too many to check", reason)
+
+    def test_time_budget_is_shared_across_operands(self):
+        self.make_wide(("a", "b"), 2)
+
+        class Clock:
+            now = 0.0
+
+            @classmethod
+            def monotonic(cls):
+                cls.now += 0.6
+                return cls.now
+
+        self.allow(sh("cat a/*"))
+        Clock.now = 0.0
+        with mock.patch.object(guard, "time", Clock):
+            self.allow(sh("cat a/*"))
+            Clock.now = 0.0
+            allow, reason = self.decide(sh("cat a/* b/*"))
+        self.assertFalse(allow)
+        self.assertIn("too many to check", reason)
+
+    def test_git_write_denied_before_any_glob_expansion(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 0, create=True):
+            allow, reason = self.decide(sh("cat a/* b/*; git push"))
+            self.assertFalse(allow)
+            self.assertIn("git write", reason)
+            self.assertNotIn("too many", reason)
+
+    def test_outside_write_denied_before_any_glob_expansion(self):
+        self.make_wide()
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 0, create=True):
+            allow, reason = self.decide(sh("cat a/* > /tmp/x"))
+        self.assertFalse(allow)
+        self.assertIn("write outside repo", reason)
+
+    def test_posix_class_operand_denied(self):
+        kiro, _ = self.make_signin()
+        os.symlink(kiro, os.path.join(self.root, "cache"))
+        for c in ["cat ca[[:alpha:]]*/fake.json", "cat docs/[[:upper:]]*.md", "cat a[[=b=]]c",
+                  "cat a[[.hyphen.]]c", "cat a[![:digit:]]"]:
+            with self.subTest(c=c):
+                allow, reason = self.decide(sh(c))
+                self.assertFalse(allow)
+                self.assertIn("character class", reason)
+
+    def test_plain_bracket_expression_still_allowed(self):
+        self.make_signin()
+        self.allow(sh("ls [a-z]* [!x]y []]z"))
+
+    def test_walk_within_budget_allowed(self):
+        os.makedirs(os.path.join(self.root, "sub"))
+        with mock.patch.object(guard, "MAX_GLOB_ENTRIES", 100, create=True):
+            self.allow(sh("cat s*/*"))
+
+    def test_glob_then_dotdot_through_symlink_denied(self):
+        kiro, _ = self.make_signin()
+        os.symlink(kiro, os.path.join(self.root, "cache"))
+        for c in ["cat ca*/../kiro-cli/fake.json", "cat cache/../kiro-cli/fake.json",
+                  "cat c?che/../kiro-cli/fake.*", "cat ./ca*/../kiro-cli/*"]:
+            with self.subTest(c=c):
+                self.deny(sh(c))
+
+    def test_dotdot_without_symlink_stays_allowed(self):
+        self.make_signin()
+        os.makedirs(os.path.join(self.root, "sub"))
+        with open(os.path.join(self.root, "a.txt"), "w") as fh:
+            fh.write("x")
+        self.allow(sh("cat su*/../a.txt"))
+        self.allow(sh("cat sub/../a.txt"))
+
+    def test_glob_character_in_cwd_is_literal(self):
+        _, auth = self.make_signin()
+        cwd = os.path.join(self.root, "reports[1]")
+        os.makedirs(cwd)
+        os.link(auth, os.path.join(cwd, "cached-auth"))
+        for c in ["cat cached-*", "cat cached-?uth"]:
+            with self.subTest(c=c):
+                event = sh(c)
+                event["cwd"] = cwd
+                self.deny(event)
+
+    def test_plain_glob_in_cwd_with_glob_character_allowed(self):
+        self.make_signin()
+        cwd = os.path.join(self.root, "reports[1]")
+        os.makedirs(cwd)
+        with open(os.path.join(cwd, "a.txt"), "w") as fh:
+            fh.write("x")
+        event = sh("cat *.txt")
+        event["cwd"] = cwd
+        self.allow(event)
+
+    def test_hidden_files_need_a_dot(self):
+        _, auth = self.make_signin()
+        os.link(auth, os.path.join(self.root, ".hidden-auth"))
+        self.allow(sh("cat *-auth"))
+        self.deny(sh("cat .hidden-*"))
 
 
 if __name__ == "__main__":

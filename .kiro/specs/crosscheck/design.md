@@ -136,7 +136,7 @@ Decisions behind the sketch:
   `crosscheck-builder`, `crosscheck-reviewer` and `crosscheck-conductor` in this sketch are the manifest
   names, and the loop uses whatever name the install task shows Crew registered for them.
 - **Repo.** `a["repo"]` is a git repo of its own. For the recorded end-to-end run it is a copy of
-  `examples/sample` at `/work/crosscheck/.crosscheck/e2e/sample` that Claude Code made into a git repo with
+  `examples/sample` at `<root>/.crosscheck/e2e/sample` that Claude Code made into a git repo with
   one baseline commit and a task branch, because workers never commit and a subfolder of the Crosscheck repo
   is not a repo of its own (its `git diff HEAD` would include the parent's changes and its branch would be the
   parent's). The loop passes `a["repo"]` through `find_repo`, so a path inside a repo also works.
@@ -170,21 +170,36 @@ Both routes read the same prompts from `crosscheck/review.py` and write the same
 
 ## The guard as a Crew hook
 
-Why a hook: Crew does not run a repo's `.kiro/hooks`. Why two attachment points: per the Crew docs, a spec
-`preToolUse` hook is run by kiro-cli itself and by Crew on KAS, but not on Claude Code or Codex, while a
-Hooks-page `PreToolUse` hook does run on a Claude Code permission request. So the guard is attached both
-ways, and spike S3 records what actually fires.
+Why a hook: Crew does not run a repo's `.kiro/hooks`. Per the Crew docs, a spec `preToolUse` hook is run by
+kiro-cli itself and by Crew on KAS, but not on Claude Code or Codex, while a Hooks-page `PreToolUse` hook does
+run on a Claude Code permission request. The final choice (owner decision, IAC-720) is per-agent
+`preToolUse` hooks on the three Crosscheck agents. The Hooks-page installer (`install_guard`) stays in the
+repo as an optional tool that the owner's setup does not use. Spike S3 records what actually fires.
 
 1. **Agent specs.** Each Crosscheck agent has `"hooks": {"preToolUse": [{"matcher": "*", "command":
-   "python3 /work/crosscheck/crosscheck/guard.py"}]}`. This travels with the app.
-2. **Hooks page.** `python3 -m crosscheck.install_guard` adds an entry named `crosscheck-guard`
-   (event `PreToolUse`, matcher `*`, timeout 10) to the `hooks` list in `~/.kiro/crew/hooks.json`,
-   replacing an entry of the same name, and refuses to touch a file that is not valid JSON. This covers
-   every Crew session in the container.
+   "python3 '{APP_ROOT}/crosscheck/guard.py' --root '<crosscheck checkout>' --also-root '<coldspot checkout>'"}]}`
+   (owner decision, IAC-720 round 3). Crew fills `{APP_ROOT}` (and `{APP_DATA}`) when it registers the agent
+   and runs the command with `/bin/sh -c`, so the trusted installed copy runs, whatever the session cwd is,
+   and the two roots are the owner's explicit Mac paths (another machine edits them in the three agent
+   files). The paths are single quoted. This travels with the app.
+2. **Hooks page (optional, not used by the owner).** `python3 -m crosscheck.install_guard [--also-root DIR]...`
+   adds an entry named `crosscheck-guard` (event `PreToolUse`, matcher `*`, timeout 10) to the `hooks` list in
+   `~/.kiro/crew/hooks.json`, replacing an entry of the same name, and refuses to touch a file that is not
+   valid JSON. Its command holds the absolute path of the `guard.py` it ships with. The owner dropped the global
+   hook and the session map, so the installer has no scope flag.
+
+Accepted limits: a single quote in the install path breaks out of the quoting (Crew computes the path from the
+app name, so an agent cannot choose it). The Claude Code and Codex harnesses (Experimental) do not run spec
+`preToolUse` hooks, so the guard is not in force there. In Crew a spec hook that crashes or times out only
+warns and the call goes through. The default spec hook timeout is 30 seconds (`HOOK_TIMEOUT_DEFAULT` in
+`kiro_crew/hooks.py`, maximum 300) and the agent files set none, so the guard bounds its own glob expansion:
+a budget of 20000 directory entries listed and 2 seconds, past which it denies.
 
 Hook input is the event JSON on stdin (`tool_name`, `tool_input`, `session_key`, and `cwd` when present). Hooks
-run with an allowlisted environment, so the guard takes its settings from argv (`--root`, `--home`),
-defaulting to `/work/crosscheck` and the process home. The current branch comes from `<repo>/.git/HEAD`,
+run with an allowlisted environment, so the guard takes its settings from argv (`--root`, `--also-root`,
+`--home`), defaulting to the repo the script lives in (the parent of the `crosscheck/` folder, resolved with
+realpath) and the process home. `--also-root` (repeatable) adds allowed repo roots; each must be an absolute,
+existing directory, else the guard fails closed. The current branch comes from `<repo>/.git/HEAD`,
 where `repo = find_repo(event cwd, root)` (the event's `cwd` when it has one, else `--root`), so a nested
 repo such as the end-to-end sample uses its own branch. The key names inside `tool_input` differ by tool and
 harness and are not fully documented, so the guard reads them tolerantly (`command`, `cmd`, `path`,
@@ -220,11 +235,12 @@ spike S3 decides which harnesses it reaches.
   findings. Anything else returns `none` with the whole text as findings. A verdict line in the middle of the
   text does not count.
 - **Stop hook.** The reviewer agent has `"hooks": {"stop": [{"command": "python3
-  /work/crosscheck/crosscheck/stop_hook.py"}]}`. It reads the Stop event from stdin (`assistant_text`, with
+  '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'"}]}`. It reads the Stop event from stdin (`assistant_text`, with
   `assistant_response` as the kiro-cli spelling). If the last non-empty line is a verdict line it exits 0 with
   no output. Otherwise it prints `{"decision": "block", "reason": "End your review with the line VERDICT: PASS
   or VERDICT: NEEDS_CHANGES."}` and exits 0. It counts blocks per `session_key` in
-  `<root>/.crosscheck/stop-count/<session_key>` and, after two blocks, exits 0 with no output so the session
+  `<root>/.crosscheck/stop-count/<session_key>`, where root is `{APP_DATA}` (the app data folder, not the
+  installed copy or the target repo), and, after two blocks, exits 0 with no output so the session
   cannot loop. Ordinary exit 0 output is ignored by Crew, so logging never continues a session.
 - **Backstop.** The Stop hook is not trusted alone. The loop parses the final text itself, sends one
   follow-up if the verdict is missing, and ends `needs_human` if it is still missing. Whether Stop hooks fire
@@ -306,7 +322,7 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
 - `backend.py` uses `http.server` from the standard library, binds the assigned port on loopback, serves only
   GET, and calls `verify_proxy_request` on each request through a small adapter (`auth.py`-style function in
   the same file) so tests inject a fake. The ledger path comes from `CROSSCHECK_LEDGER`, default
-  `/work/crosscheck/.crosscheck/ledger.jsonl`.
+  `<root>/.crosscheck/ledger.jsonl`, where root is the repo the module lives in.
 - `ui/index.mjs` default-exports a React component that uses `useAppApi` from `@kirocrew/app-sdk`, as the
   App Kit's getting-started page shows. It is written with `React.createElement` so there is no build step
   and no npm dependency. It lists tasks newest first and opens one task into a steps table. Whether the host
@@ -316,16 +332,18 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
 
 ## Install
 
-This version supports only the repo mounted at `/work/crosscheck` in the crew container. The guard and stop
-hook commands in the agent specs, and the Hooks-page entry, use that absolute path. An app installed from its
-git URL at any other path gets hooks that cannot start: the Hooks-page hook then denies every tool call
-(fail closed), and the spec hook fails as kiro-cli does. This is kept deliberately and the README says so.
+The root defaults to the repo the scripts live in (the parent of the `crosscheck/` folder, resolved with
+realpath), so the same checkout works at `/work/crosscheck` in the dev container and at any Mac path. The
+guard, stop hook and backend ledger defaults follow it, and `--root` overrides it. The agent hooks do not rely
+on that default: they run the installed copy through `{APP_ROOT}` and pass the owner's explicit roots. The
+workflow requires `app_dir` (the absolute path of the installed app) in its args and ends `needs_human` with
+reason `app_dir_required` without it, so it never runs a command from the session cwd.
 
 `app.json` sits at the repo root. The owner runs, in order: `kirocrew app install <git URL>`, trust the app in
 the App Store or Settings (an untrusted third-party app cannot be enabled), `kirocrew app enable crosscheck`,
-then `python3 -m crosscheck.install_guard`. The installed copy of the app is separate from the mounted repo,
-so after changes the owner runs `kirocrew app update crosscheck`. The guard commands in the agent specs use
-the mounted repo path, which is the only layout this version supports. App agents register under the app's
+then optionally `python3 -m crosscheck.install_guard` (the owner does not use it). The installed copy of the app is separate from the mounted repo,
+so after changes the owner runs `kirocrew app update crosscheck`. The guard commands in the agent specs run
+the installed copy through `{APP_ROOT}` and name the owner's roots, so they work from any session cwd. App agents register under the app's
 namespace, so the install task records the exact agent names Crew shows and uses them in `agent=`.
 
 ## Error handling
@@ -351,14 +369,14 @@ namespace, so the install task records the exact agent names Crew shows and uses
 
 ## Testing strategy
 
-- Python standard library `unittest` only, no new dependency. Tests run offline from `/work/crosscheck` with
+- Python standard library `unittest` only, no new dependency. Tests run offline from the repo root with
   `python3 -m unittest` (and `python3 -m unittest discover`, which `local-ci/app-test.sh` runs).
 - Tests live in `tests/` (a package with `__init__.py`), one file per module: `test_guard.py`,
   `test_install_guard.py`, `test_tasks_file.py`, `test_gate_step.py`, `test_review.py`, `test_stop_hook.py`,
   `test_ledger.py`, `test_cli.py`, `test_backend.py`, `test_loop.py`, `test_manifest.py`, `test_repo.py`.
 - The landing gate runs the tests in a container with the repo at `/snap` and no network. Tests therefore
   derive paths from `__file__`, use `tempfile` for repos, homes and ledgers, and pass `root` and `home`
-  explicitly. No test reads `/work/crosscheck`, `~`, the network or a real sign-in file.
+  explicitly. No test reads `/work/crosscheck`, a Mac path, `~`, the network or a real sign-in file.
 - Guard tests cover every rule with allowed and denied cases, including `git -C x push`, `bash -c "git
   commit"`, chained commands, `checkout` of the current and of another branch, short-flag clusters, every
   history writer (`merge`, `cherry-pick`, `revert`, `am`, `tag`, `update-ref`, `commit-tree`, `filter-branch`,

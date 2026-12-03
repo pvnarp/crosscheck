@@ -65,6 +65,9 @@ async def raw_cmd(st, name, data):
               "python3 -m crosscheck.cli " + name + "\n"
               "Give it this JSON object on standard input, exactly as given:\n"
               + to_json(body) + "\n")
+    # IAC-720: the app directory is not a fixed path. The workflow requires an app_dir argument and runs
+    # every command step with it as cwd, because Crew 0.14.1 does not pin a step with no cwd to Crosscheck.
+    res = None
     try:
         res = await st["ctx"].agent(prompt, label="cmd " + name, phase="overhead",
                                     schema={"type": "object"}, agent=st["command_agent"],
@@ -280,12 +283,18 @@ async def workflow(ctx):
         reviewer = "codex"
     if reviewer != "codex" and reviewer != "claude":
         return {"outcome": "failed", "reason": "bad_reviewer", "run_id": run_id, "task_id": None}
+    app_dir = a.get("app_dir", "")
+    if not isinstance(app_dir, str) or app_dir.strip() == "":
+        # Crew 0.14.1 does not pin a command step to Crosscheck when no cwd is given, so the conductor
+        # must pass app_dir. End before any command runs.
+        return {"outcome": "needs_human", "reason": "app_dir_required", "run_id": run_id,
+                "task_id": None}
     st = {"ctx": ctx, "run_id": run_id, "task_id": None, "task": None, "ready": False,
           "repo": a.get("repo", ""), "round": 0, "reviewer": reviewer,
           "builder_agent": a.get("builder_agent", "kirocrew"),
           "command_agent": a.get("command_agent", "kirocrew"),
           "reviewer_agent": a.get("reviewer_agent", "default"),
-          "app_dir": a.get("app_dir", "/work/crosscheck")}
+          "app_dir": app_dir}
     try:
         out = await loop(st)
     except RuntimeError as exc:

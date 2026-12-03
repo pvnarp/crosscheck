@@ -14,8 +14,11 @@ from crosscheck.gate_step import list_files
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EM = "\u2014"
 EN = "\u2013"
-GUARD_CMD = "python3 /work/crosscheck/crosscheck/guard.py"
-STOP_CMD = "python3 /work/crosscheck/crosscheck/stop_hook.py"
+# IAC-720: the owner made the root configurable, so the agent hook commands are relative to the session
+# cwd (the Crosscheck workspace) instead of the fixed /work/crosscheck path. Only the expectation changed.
+STOP_CMD = "python3 '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'"
+GUARD_CMD = ("python3 '{APP_ROOT}/crosscheck/guard.py' --root '/Users/pvnarp/Documents/Projects/crosscheck'"
+             " --also-root '/Users/pvnarp/Documents/Projects/hackathon-kiroween-2026'")
 AGENT_FILES = [
     "agents/crosscheck-builder.json",
     "agents/crosscheck-reviewer.json",
@@ -240,13 +243,10 @@ class AgentTest(unittest.TestCase):
         tools = load_json("agents/crosscheck-conductor.json").get("tools")
         self.assertIn("@kirocrew-dashboard", tools)
 
-    def test_every_agent_has_guard_as_pretooluse_hook(self):
+    def test_every_agent_has_the_pretooluse_guard(self):
+        # Review fix round 3 (IAC-720): the owner put the guard back as per-agent hooks with explicit roots.
         for rel, agent in self.agents().items():
-            entries = (agent.get("hooks") or {}).get("preToolUse") or []
-            self.assertIn(GUARD_CMD, hook_commands(agent, "preToolUse"), rel)
-            for entry in entries:
-                if entry.get("command") == GUARD_CMD:
-                    self.assertEqual(entry.get("matcher"), "*", rel)
+            self.assertEqual(hook_commands(agent, "preToolUse"), [GUARD_CMD], rel)
 
     def test_reviewer_has_stop_hook(self):
         agent = load_json("agents/crosscheck-reviewer.json")

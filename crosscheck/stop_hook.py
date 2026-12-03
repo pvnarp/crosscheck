@@ -5,7 +5,7 @@ verdict line, prints a block decision asking for it, at most twice per session_k
 case exits 0 with no output. The hook fails open: input it cannot use, or any error reading or
 writing the count file, never blocks a stop.
 
-Usage: python3 stop_hook.py [--root DIR]   (DIR defaults to /work/crosscheck)
+Usage: python3 stop_hook.py [--root DIR]   (DIR defaults to the repo this script lives in)
 """
 import hashlib
 import json
@@ -14,18 +14,19 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-DEFAULT_ROOT = "/work/crosscheck"
 MAX_BLOCKS = 2
 REASON = "End your review with the line VERDICT: PASS or VERDICT: NEEDS_CHANGES."
 
 
 def _root(argv):
+    from crosscheck import repo
+
     for i, arg in enumerate(argv):
         if arg == "--root" and i + 1 < len(argv):
             return argv[i + 1]
         if arg.startswith("--root="):
             return arg[len("--root="):]
-    return DEFAULT_ROOT
+    return repo.default_root()
 
 
 def _event_text(event):
