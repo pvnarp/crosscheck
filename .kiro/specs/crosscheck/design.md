@@ -23,7 +23,7 @@ Facts this design relies on, with their source in the Crew 0.13.1 docs or the pl
 ## Architecture
 
 ```
-owner / Claude Code (outside Crosscheck)       Crew gateway (crew container)
+owner / Claude Code (outside Crosscheck)       Crew gateway (native Crew app)
   creates task branch ------------------+       +--------------------------------------------+
   commits, landing gate, merge <---------|-+     | workflows/crosscheck_loop.py  (or conductor)|
                                          | |     |   next-task -> build(kiro) -> gate -> review|
@@ -219,9 +219,13 @@ Exit codes: 0 allow, 2 deny with a one-line reason on stderr that names the rule
 Any exception, empty input or invalid JSON exits 2.
 
 Limits, stated in the writeup: the shell checks are pattern-based. A command built at run time
-(`eval`, a script the worker writes first) can evade them. The guard stops accidents and obvious attempts, and
-the container's seccomp profile and sign-in isolation are the harder boundary. The guard is Crew-side and
-spike S3 decides which harnesses it reaches.
+(`eval`, a script the worker writes first) can evade them. The guard stops accidents and obvious attempts. Crew runs as the native macOS app under the owner's account, so tool calls run
+with the owner's own user rights, and the owner's sign-ins sit in the same home directory. The Kiro Crew 0.14.1
+CLI help for `kirocrew chat` says `--no-jail` is "a no-op on the public edition, which has no jail backend", so
+no process jail is assumed. What remains is the per-agent guard (pattern based, KAS sessions only, and a hook
+crash or timeout only warns), the owner's Kiro permissions file, and the owner's review of every change. The
+native isolation was not independently verified. The guard is Crew-side and spike S3 decides which harnesses
+it reaches.
 
 ## The verdict contract
 
@@ -306,9 +310,9 @@ or `Bearer` value, `sk-`, `ghp_` and `github_pat_` prefixes, long base64 or hex 
   this list, so the git-ignored `local/` folder (Crew's App Kit docs, which contain em dashes) is out of both
   and the workers and the landing gate's snapshot see the same files.
 - Diff: `git diff HEAD` plus each untracked file (`git ls-files --others --exclude-standard`) rendered as an
-  added file. The commands are read only. Install from a git URL already needs `git` in the crew container,
+  added file. The commands are read only. Install from a git URL already needs `git` where Crew runs,
   and the build records `git --version` there. If git is absent the step returns `error: git_unavailable`.
-- Limit: the check command runs in the crew container, whose home holds sign-ins. The scrubbed environment and
+- Limit: the check command runs where Crew runs, whose home holds sign-ins. The scrubbed environment and
   temporary `HOME` keep them out of the process environment, not out of reach by absolute path. The guard does
   not cover this script. The landing gate on the Mac remains the check that counts for merging.
 

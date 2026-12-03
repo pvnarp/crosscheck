@@ -42,31 +42,24 @@ operand within a budget (1000 matches, 20000 directory entries, 2 seconds) and d
 The workflow needs an explicit `app_dir` argument (the absolute path of the installed Crosscheck app). The
 conductor must pass it. Without it the workflow ends `needs_human` (`app_dir_required`) before running a command.
 
-## Run the container (legacy)
+## The dev container
 
-The `crew` service in `compose.yaml` is the retired Docker Crew. It stays until the local
-`compose.override.yaml` is removed. Needs Docker (tested on OrbStack, Apple silicon).
+Crew runs as the native Kiro Crew app, so there is no Crew container. `compose.yaml` has one `dev`
+service for repo commands. It has no sign-ins, and it carries the image build that `local-ci/gate.sh`
+uses (`crosscheck-crew:0.14.0-1`). Needs Docker (tested on OrbStack, Apple silicon).
 
-    docker compose up -d crew
-
-Sign in inside the container, each with your own account (no API keys):
-
-    docker compose exec crew kiro-cli login --license free --use-device-flow
-    docker compose exec crew claude auth login --claudeai
-    docker compose exec crew codex login --device-auth
-
-Open the dashboard with a short-lived link:
-
-    docker compose exec crew kirocrew token --ttl 1h
+    docker compose build dev
+    docker compose run --rm dev python3 -m unittest
 
 ## Layout
 
 - `container/`: the image (Kiro Crew 0.14.0 by digest, Node, Claude Code, Codex, ACP adapters) and
   Crew's seccomp profile.
+  The container no longer runs Crew, so the profile is not a boundary around it.
 - `.kiro/`: Kiro's spec, steering and agents.
 - `local-ci/`: the gate (`gate.sh`, run on the Mac), its tests (`gate.test.sh`) and the secret
   scan. `.githooks/`: commit-msg and pre-commit hooks.
-- `compose.yaml`: the retired `crew` gateway, and a `dev` service for repo commands, which has no sign-ins.
+- `compose.yaml`: a `dev` service for repo commands, which has no sign-ins and builds the image.
 - `docs/`: the plan and the owner's decisions.
 
 ## License
