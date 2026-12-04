@@ -440,3 +440,72 @@ namespace, so the install task records the exact agent names Crew shows and uses
 - Not covered by automated tests: the page's rendering, the real Crew hook and workflow runtime, and the
   Codex and Claude Code backends. These are covered by spikes S1 to S3 and by the recorded end-to-end run,
   and the writeup says so.
+
+## Run board (IAC-736)
+
+Rebuild of `ui/index.mjs` to the owner's mock v3, plus one POST route. Python stdlib and the host's React
+only. Scope is core function, not polish.
+
+### Components (all `createElement`, one module)
+
+`Header`, `Tiles` (three `aria-pressed` buttons and one plain tile), `GuardBanner`, `RunCard` with `Track`
+(four cells), `Badge`, `Meta`, `ApprovalBar` with `ChangeDetails`, `LoopDetails` (SVG built from the run's
+steps, then `Findings` by round with `FindingRow`), `Disclosure` (a `details` whose summary text comes from
+`disclosureLabel(open)`), `Empty`. Styling is one `<style>` element: the dark tokens are CSS variables, the
+light theme uses the Crew theme variables with the same names as fallbacks, `font-family` is Crew's with
+`ui-monospace, monospace` for code, and a `@media (max-width: 600px)` rule makes the track two columns. The
+pulse animation sits under `@media (prefers-reduced-motion: no-preference)`.
+
+Pure functions exported by name from the module (the default export stays the component):
+`filterRuns(runs, tile)` (`tile` is `all`, `approval` or `human`; `approval` is state "awaiting approval",
+`human` is outcome `needs_human`), `tileCounts(runs)`, `disclosureLabel(open)` ("Show" closed, "Hide" open),
+`runName(run)`, `decisionBody(runId, action, findingId)`.
+
+### Data flow
+
+Page `GET /api/ledger` (folded runs) renders cards. A button calls `POST /api/decision` with
+`{run_id, action, finding_id?}`; on 2xx or any error it reloads the ledger. The backend verifies the HMAC
+over method, target and body, caps the body at 4096 bytes, parses JSON, folds the ledger, checks the run
+and state, and appends one event with the existing locked `ledger.append`. The card then re-renders from the
+fold. `task_id` for the event comes from the run, not from the request.
+
+### Decision event schema
+
+`{"schema":1,"kind":"decision","run_id","task_id","action":"approve"|"send_back"|"give_to_kiro",
+"finding_id"?,"at":"<ISO 8601 UTC>","ts"}`. `decision` joins `KINDS`; `action`, `finding_id` and `at` join
+`FIELDS` as short strings. Required: `run_id`, `action`, `at`, and `finding_id` for `give_to_kiro`. Finding ids
+are made by `fold` from each review step's `findings` text: `<round>.<n>`, `n` counting findings in order of
+appearance (the existing verdict parser in `review.py` is reused for splitting, and severity, file:line and
+requirement ids are read from the text where present). A finding is open unless a later round's review no
+longer reports it, or a decision queued it.
+
+Fold results: `approve` sets state "approved", tone green, approval step "Approved, by you"; `send_back` sets
+state "back to kiro", tone amber; `give_to_kiro` sets `queued: true` and `queued_round` (stopped round + 1) on
+that finding. State rules for the route: waiting for approval is the existing "awaiting approval" state with
+no decision yet; a stopped run is outcome `needs_human`.
+
+### Approval API finding
+
+Searched `local/reference/app-kit/api-reference.md` and `manifest-reference.md` (the App Kit docs installed
+with KiroCrew.app 0.14.1) for a way for an app to resolve the workflow's own `ctx.approve`. Neither document
+describes one: no `permissions.api` entry, backend callback or workflow call that answers an approval. The host
+has internal approval resolvers (`shared_crew/decisions.py`, `resolve_approval_by_id`), but they are not part
+of the App Kit surface, so an app must not depend on them. `docs/spikes.md` also records `ctx.approve` as
+untested for pausing. Task 15.1 re-checks this in one pass; if an app-facing API is found the build records
+its name here and uses it, otherwise this fallback stands.
+
+Fallback: the loop reads the ledger. `next-task` (existing command) folds the run's decision events and
+reports: a `give_to_kiro` or `send_back` decision as the next work item with `queued_findings` (the queued
+findings' text, ids and requirement ids), and an `approve` decision as `done` for that task, after which the
+conductor or workflow ticks it with `mark-done`. Merging stays out of scope: "Approving" marks the task done
+and nothing more. Limit: a decision takes effect when the next loop turn calls `next-task`, not instantly.
+
+### Testing
+
+`tests/test_decision_backend.py`: POST accepted with a valid signature, refused with none or a bad one,
+wrong route and wrong method, body cap, bad JSON, unknown run, state checks for each action, 409 on a second
+decision and nothing written on 409. `tests/test_decision_fold.py`: fold for each action, old fixtures
+unchanged, `next-task` output for each decision. `tests/test_runboard.py` follows `tests/test_dashboard.py`:
+page text checks (labels, tokens, no `fetch` of remote hosts, no font URL, reduced-motion rule, no em or en
+dash), and the pure functions run with `node` if the dev container has it (skipped, and said so, when not).
+The visual render is checked live in task 15.9 only.

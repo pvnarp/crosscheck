@@ -336,3 +336,67 @@ loop and judge the claims.
 3. THE writeup SHALL state that nothing merges without approval, that Crosscheck does not commit, and what
    was not tested.
 4. THE README and writeup SHALL contain no em dash, en dash, token, key or credential.
+
+### Requirement 15: Run board with working decision buttons (IAC-736)
+
+**User story:** As the person who approves each task, I want the page to show every run as a card with its
+steps and findings, and I want its buttons to record my decision for real, so that the loop acts on what I
+chose and nothing ships unapproved.
+
+#### Acceptance criteria
+
+1. THE page SHALL show a header (purple left rule, "Crosscheck" with "for Kiro Crew", and the subline
+   "Kiro builds. Your tests gate it. A second model checks the diff. Nothing ships until you approve.") and a
+   tile grid: "all runs", "needs your approval", "sent back to a human", each a button with `aria-pressed`,
+   and a non-button tile "Kiro credits per run, avg". Exactly one button tile SHALL be pressed (default "all
+   runs"). Clicking a tile SHALL filter the cards to that group; "all runs" shows every card.
+2. WHEN the ledger holds a guard event, THE page SHALL show a red guard banner for the newest one: "Guard held.
+   Kiro tried `COMMAND`, and guard.py blocked it at HH:MM:SS before it ran." WHEN it holds none, THE page SHALL
+   show no banner.
+3. THE page SHALL draw run cards newest first. Each card SHALL show the name ("Take N" from the run label,
+   else the run id), a dim subtitle (task title and mode), a badge (Reviewing, Ready for approval, Needs a
+   human, Approved, Back to Kiro), one sentence of verdict, a four-step track Build, Gate, Review, Approval
+   (Outcome instead of Approval when the run stopped) whose cells have a coloured left bar (green ok, amber
+   warn, purple running with a pulsing dot), a heading, a value and a note, and a meta row: branch, credits,
+   check command, requirements, and "N files +A -D" only when the ledger has diff numbers. The pulse SHALL
+   stop under `prefers-reduced-motion`.
+4. A card waiting for approval SHALL have a green border, a details element "See the change before you
+   approve" listing files with +/- counts when the ledger has them, and an actions bar reading "You're the
+   last step. Approving marks the task done." with buttons "Send back to Kiro" and "Approve".
+5. A stopped card SHALL have a details element, open by default, titled "How the loop ran, and N Codex
+   findings verbatim", holding an SVG of the run's real steps (Build, Gate, Codex, Fix + Gate, Codex, Stopped,
+   with a dashed amber arrow back labelled "N findings sent back to Kiro") and the findings grouped by round,
+   each with severity, fixed or open, verbatim text, file:line and requirement ids. Each open finding SHALL
+   have the button "Give this to Kiro as one more round".
+6. Every details summary SHALL read "Show" when closed and "Hide" when open.
+7. WHEN the ledger has no runs, THE page SHALL show "No runs yet", one sentence of explanation and the start
+   command in a `pre` block.
+8. THE page SHALL use the dark tokens of mock v3 (bg #111216, panel #181a20, panel2 #1f222a, line #2a2d36, ink
+   #e9e9ee, dim #9a9caa, mute #6d7080, purple #a78bfa, green #4ade80, amber #f5a524, red #f87171), keep the
+   light theme readable through the Crew theme, use Crew's fonts with a monospace fallback, load no web font,
+   image or remote asset, add no dependency beyond the host's React, and show the track two by two at phone
+   width.
+9. WHEN a button is pressed, THE page SHALL send `POST /api/decision` through the Crew proxy with JSON
+   `{run_id, action, finding_id}` where `action` is `approve`, `send_back` or `give_to_kiro` and `finding_id`
+   is present only for `give_to_kiro`, then reload the ledger and show any error text from a refused call.
+10. THE backend SHALL accept one POST route, `/api/decision`, verified with the same HMAC verifier as GET
+    over method, target and body. It SHALL answer 4xx for any other method or route, a bad signature, a body
+    over the cap (4096 bytes), invalid JSON, an unknown field, an unknown action or an unknown run (404),
+    and 409 for a state that does not allow the action.
+11. `approve` and `send_back` SHALL be allowed only for a run waiting for approval. `give_to_kiro` SHALL be
+    allowed only for an open finding of a stopped run. A second decision on the same run (or the same finding)
+    SHALL return 409 and write nothing. An allowed decision SHALL append exactly one ledger event
+    `{"kind": "decision", run_id, action, finding_id?, at}` through the existing locked append.
+12. `ledger.fold` SHALL apply decision events: `approve` gives the run state Approved with the approval step
+    green "Approved, by you"; `send_back` gives "Back to Kiro", amber; `give_to_kiro` marks that finding
+    "queued for Kiro" and the button becomes a disabled "Queued for Kiro, round N+1". A ledger with no
+    decision event SHALL fold exactly as before.
+13. THE loop SHALL honour decisions. IF Kiro Crew gives an app a way to resolve the workflow's `ctx.approve`
+    gate, THE app SHALL use it. OTHERWISE `next-task` SHALL report a run with a `give_to_kiro` or `send_back`
+    decision as the next work item with the queued findings attached, and a run with an `approve` decision as
+    done. No new CLI subcommand, and no change to Kiro permissions, `guard.py` or `stop_hook.py`. The page
+    SHALL NOT merge a branch.
+14. THE tile filter and the Show/Hide label SHALL be pure functions exported from `ui/index.mjs` and unit
+    tested. Existing ledger fixtures SHALL still render.
+15. THE README SHALL name the board, the decision route and the limit that a decision is recorded in the
+    ledger and acted on by the next loop turn.
