@@ -349,3 +349,21 @@ and say why one looks wrong.
     `docs/spikes.md` under "Run board". Record only what was seen and what was not tested.
     _Requirements: 15.15, 15.9, 15.12_
     README part done; live check open
+
+- [ ] 16. Run board polish (IAC-738)
+  - [x] 16.1 Ready for approval: fold a `needs_human` run whose only reason is `approval_unavailable` and whose
+    last review passed as "awaiting approval", make decisions apply to it, and word the card's sentence by
+    outcome reason. Tests.
+    _Requirements: 16.1_
+  - [x] 16.2 Finding paths relative to the run's repo (`repo_root` from the backend, `relPaths` in the page),
+    in the header line and the text, ledger verbatim. Tests.
+    _Requirements: 16.2_
+  - [x] 16.3 Draw the "N findings sent back to Kiro" arc from the review rounds in the data. Tests.
+    _Requirements: 16.3_
+  - [x] 16.4 Say "not sent, run stopped at round N" for an open finding of a stopped run, and keep "Queued for
+    Kiro" for a real `give_to_kiro` decision. Tests.
+    _Requirements: 16.4_
+  - [x] 16.5 Plurals, round numbers and titles, credits not recorded once per run, the credits tile. Tests.
+    _Requirements: 16.5_
+  - [x] 16.6 The approval count equals the Ready for approval cards, from the ledger on each load. Test.
+    _Requirements: 16.6_

@@ -127,11 +127,82 @@ function cap(text) {
 // ---- pure helpers (exported, tested with node) ----
 
 // tile is "all", "approval" or "human". Anything else shows every run.
+// A run is ready for approval when its state says so. The approval tile, the card's badge and its
+// approval bar all use this one test, so the count is the number of cards shown as Ready for approval.
+export function isReady(run) {
+  return pick(run, "state") === "awaiting approval";
+}
+
 export function filterRuns(runs, tile) {
   const all = list(runs).filter((r) => r && typeof r === "object");
-  if (tile === "approval") return all.filter((r) => r.state === "awaiting approval");
-  if (tile === "human") return all.filter((r) => r.outcome === "needs_human");
+  if (tile === "approval") return all.filter(isReady);
+  if (tile === "human") return all.filter((r) => r.state === "needs_human");
   return all;
+}
+
+// "1 finding", "2 findings".
+export function plural(n, one, many) {
+  return n + " " + (n === 1 ? one : many || one + "s");
+}
+
+// Display only: drop the run's repo root from paths in text, so "/x/repo/src/a.py:3" reads "src/a.py:3".
+export function relPaths(text, root) {
+  if (typeof text !== "string" || typeof root !== "string") return text;
+  const base = root.replace(/\/+$/, "");
+  if (!base) return text;
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp("(^|[^A-Za-z0-9_.~/-])" + escaped + "/", "g"), (m, before) => before);
+}
+
+// Display only: show a path under the user's home folder as "~/...".
+export function tildePaths(text, home) {
+  if (typeof text !== "string" || typeof home !== "string") return text;
+  const base = home.replace(/\/+$/, "");
+  if (!base) return text;
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp("(^|[^A-Za-z0-9_.~/-])" + escaped + "/", "g"), (m, before) => before + "~/");
+}
+
+// Repo-relative first, then home as "~". run carries repo_root and home from the backend.
+export function tidy(text, run) {
+  return tildePaths(relPaths(text, pick(run, "repo_root")), pick(run, "home"));
+}
+
+// The credits line of one timeline step, or null when none was recorded (the run's meta row says so once).
+export function stepCreditsText(step) {
+  return isNum(pick(step, "credits")) ? creditsText(step.credits) : null;
+}
+
+// Round number as shown. A run that numbers its builder round 0 reads like the others: the builder is
+// round 1 and a fix round follows the round of the review before it.
+export function displayRound(step, steps) {
+  const round = pick(step, "round");
+  if (!isNum(round)) return show(round);
+  if (step.step === "build") return round < 1 ? 1 : round;
+  if (step.step === "fix") {
+    let before = null;
+    for (const s of list(steps)) {
+      if (s === step) break;
+      if (s && s.step === "review" && isNum(s.round)) before = s.round;
+    }
+    return before !== null && round <= before ? before + 1 : round;
+  }
+  return round;
+}
+
+// How many findings went back to Kiro: those of every review round but the last review's.
+export function sentBack(run) {
+  const reviews = list(pick(run, "steps")).filter((s) => s && s.step === "review" && isNum(s.round));
+  const last = reviews.length ? Math.max(...reviews.map((s) => s.round)) : 0;
+  return list(pick(run, "findings")).filter((f) => f && f.round < last).length;
+}
+
+// The credits tile: a number when any run has credits, else a plain "not recorded" label.
+export function creditsTile(runs) {
+  const avg = avgCredits(runs);
+  return avg === null
+    ? { value: null, label: "Kiro credits: not recorded" }
+    : { value: String(Math.round(avg * 100) / 100), label: "Kiro credits per run, avg" };
 }
 
 export function tileCounts(runs) {
@@ -188,16 +259,28 @@ export function badgeFor(run) {
   return { text: show(state || pick(run, "outcome")).replace(/_/g, " "), tone: pick(run, "tone") || "neutral" };
 }
 
+// The run stopped for a person to decide. A run that is only ready for approval is not stopped.
 function isStopped(run) {
+  return pick(run, "outcome") === "needs_human" && pick(run, "state") === "needs_human";
+}
+
+// The loop picture and the findings list show for any run whose outcome is needs_human.
+function hasLoop(run) {
   return pick(run, "outcome") === "needs_human";
 }
 
-function verdictSentence(run) {
+export function verdictSentence(run) {
   const state = pick(run, "state");
   if (state === "awaiting approval") return "The checks and the review passed. It waits for you.";
   if (state === "approved") return "You approved this task.";
   if (state === "back to kiro") return "You sent this back to Kiro for another round.";
-  if (state === "needs_human") return "The review still found problems after the one fix round. A person has to decide.";
+  if (state === "needs_human") {
+    const verdict = pick(pick(run, "verdict"), "verdict");
+    const reason = pick(run, "reason");
+    if (verdict === "NEEDS_CHANGES") return "The review still found problems after the one fix round. A person has to decide.";
+    if (reason) return "The run stopped (" + String(reason).replace(/_/g, " ") + "). A person has to decide.";
+    return "The run stopped. A person has to decide.";
+  }
   if (state === "in progress") return "The run is still going.";
   return "The run ended: " + show(pick(run, "outcome") || state).replace(/_/g, " ") + ".";
 }
@@ -240,7 +323,7 @@ export function trackCells(run) {
   }
   const outcome = pick(run, "outcome");
   const state = pick(run, "state");
-  if (outcome && outcome !== "approved" && outcome !== "passed") {
+  if (outcome && outcome !== "approved" && outcome !== "passed" && (outcome !== "needs_human" || state === "needs_human")) {
     cells.push({ name: "Outcome", tone: "warn", value: cap(outcome.replace(/_/g, " ")),
       note: pick(run, "reason") ? show(run.reason).replace(/_/g, " ") : "The loop stopped" });
   } else if (state === "approved" || outcome === "approved" || outcome === "passed") {
@@ -268,6 +351,7 @@ export function loopNodes(run) {
   }
   if (fix) nodes.push("Fix");
   if (isStopped(run)) nodes.push("Stopped");
+  else if (hasLoop(run)) nodes.push("Approval");
   return nodes;
 }
 
@@ -352,7 +436,7 @@ function guardCounts(events) {
 
 function stepTitle(step, run) {
   if (step.step === "build") return "Builder";
-  if (step.step === "fix") return "Fix round";
+  if (step.step === "fix") return "Fix";
   if (step.step === "gate") return "Gate";
   if (step.step === "review") {
     const who = String(step.harness || run.reviewer || "reviewer").split(" ")[0];
@@ -364,35 +448,36 @@ function stepTitle(step, run) {
 function Step({ step, run }) {
   const isReview = step.step === "review";
   const isGate = step.step === "gate";
+  const credits = stepCreditsText(step);
   return h("li", { className: "cc-step" },
     h("div", { className: "cc-step-head" },
       h("span", { className: "cc-step-name" }, stepTitle(step, run)),
-      h("span", { className: "cc-muted" }, "round " + show(step.round)),
+      h("span", { className: "cc-muted" }, "round " + displayRound(step, run.steps)),
       step.harness ? h("span", { className: "cc-muted" }, show(step.harness) + " (requested)") : null,
       step.model ? h("span", { className: "cc-muted" }, "model " + show(step.model) + " (requested)") : null,
       h("span", { className: "cc-muted" }, "status " + show(step.status)),
       isReview ? h(Chip, { tone: verdictTone(step.verdict), text: show(step.verdict) }) : null,
-      h("span", { className: "cc-muted" }, creditsText(step.credits))),
+      credits ? h("span", { className: "cc-muted" }, credits) : null),
     isGate ? h("div", null, gateText(step) + (step.reason ? ", reason " + step.reason : "")) : null,
-    isGate && step.check_command ? h("div", { className: "cc-muted" }, "Check command: " + step.check_command) : null,
-    isGate && step.output_tail ? h("pre", { className: "cc-pre" }, step.output_tail) : null,
+    isGate && step.check_command ? h("div", { className: "cc-muted" }, "Check command: " + tidy(step.check_command, run)) : null,
+    isGate && step.output_tail ? h("pre", { className: "cc-pre" }, tidy(step.output_tail, run)) : null,
     isReview
       ? h("div", null,
         h("div", { className: "cc-muted" }, "Findings, verbatim"
           + (list(step.requirement_ids).length ? " (requirements " + step.requirement_ids.join(", ") + ")" : "")),
-        h("pre", { className: "cc-pre" }, step.findings || "(no findings text)"))
+        h("pre", { className: "cc-pre" }, tidy(step.findings, run) || "(no findings text)"))
       : null);
 }
 
-function Guard({ events }) {
+function Guard({ events, run }) {
   if (!events.length) return h("p", { className: "cc-muted" }, "None recorded.");
   return h("ul", { className: "cc-steps" }, events.map((e, i) =>
     h("li", { key: i, className: "cc-step" },
       h("div", { className: "cc-step-head" },
         h(Chip, { tone: e.decision === "blocked" ? "red" : "neutral", text: show(e.decision) }),
         h("span", { className: e.decision === "blocked" ? "cc-blocked" : "cc-muted" },
-          "step " + show(e.step) + ", rule " + show(e.rule))),
-      e.command ? h("pre", { className: "cc-pre" }, e.command) : null)));
+          "step " + show(e.step) + ", rule " + tidy(show(e.rule), run))),
+      e.command ? h("pre", { className: "cc-pre" }, tidy(e.command, run)) : null)));
 }
 
 function overheadCredits(steps) {
@@ -411,8 +496,9 @@ function Timeline({ run }) {
       ? h("ol", { className: "cc-steps" }, shown.map((s, i) => h(Step, { key: i, step: s, run })))
       : h("p", { className: "cc-muted" }, "No steps recorded."),
     overhead.length
-      ? h("p", { className: "cc-muted" }, overhead.length + " command steps run by Kiro (overhead), "
-        + creditsText(overheadCredits(overhead)))
+      ? h("p", { className: "cc-muted" }, plural(overhead.length, "command step", "command steps")
+        + " run by Kiro (overhead)"
+        + (isNum(overheadCredits(overhead)) ? ", " + creditsText(overheadCredits(overhead)) : ""))
       : null,
     h("div", { className: "cc-step" },
       h("div", { className: "cc-step-head" },
@@ -445,7 +531,7 @@ function Header() {
 
 function Tiles({ runs, tile, onTile }) {
   const counts = tileCounts(runs);
-  const avg = avgCredits(runs);
+  const credits = creditsTile(runs);
   const button = (id, label) => h("button", {
     type: "button", className: "cc-tile", "aria-pressed": tile === id ? "true" : "false", onClick: () => onTile(id),
   }, h("span", { className: "cc-tile-n" }, String(counts[id])), h("span", { className: "cc-tile-t" }, label));
@@ -454,15 +540,15 @@ function Tiles({ runs, tile, onTile }) {
     button("approval", "needs your approval"),
     button("human", "sent back to a human"),
     h("div", { className: "cc-tile" },
-      h("span", { className: "cc-tile-n" }, avg === null ? "-" : String(Math.round(avg * 100) / 100)),
-      h("span", { className: "cc-tile-t" }, "Kiro credits per run, avg")));
+      credits.value === null ? null : h("span", { className: "cc-tile-n" }, credits.value),
+      h("span", { className: "cc-tile-t" }, credits.label)));
 }
 
 function GuardBanner({ runs }) {
   const event = newestGuard(runs);
   if (!event) return null;
   return h("div", { className: "cc-banner", role: "alert" },
-    "Guard held. Kiro tried ", h("code", null, show(event.command)),
+    "Guard held. Kiro tried ", h("code", null, tidy(show(event.command), list(runs)[0])),
     ", and guard.py blocked it at " + clock(event.ts) + " before it ran.");
 }
 
@@ -509,10 +595,8 @@ function ApprovalBar({ run, busy, error, onDecide }) {
 
 function LoopSvg({ run }) {
   const nodes = loopNodes(run);
-  // Findings from every round but the last were sent back to Kiro for the fix round.
   const found = list(run.findings);
-  const lastRound = Math.max(0, ...found.map((f) => f.round));
-  const sent = found.filter((f) => f.round < lastRound).length;
+  const sent = sentBack(run);
   const w = 84, gap = 24, top = 8, hh = 30;
   const width = nodes.length * (w + gap) - gap + 8;
   const x = (i) => 4 + i * (w + gap);
@@ -526,21 +610,29 @@ function LoopSvg({ run }) {
     const from = x(nodes.length - 1) + w / 2, to = x(0) + w / 2, y = top + hh;
     parts.push(h("path", { key: "back", className: "cc-back", d: "M" + from + "," + y + " Q" + (from + to) / 2 + "," + (y + 44) + " " + to + "," + y }));
     parts.push(h("text", { key: "bt", className: "cc-back-t", x: (from + to) / 2, y: y + 38, textAnchor: "middle" },
-      sent + (sent === 1 ? " finding" : " findings") + " sent back to Kiro"));
+      plural(sent, "finding", "findings") + " sent back to Kiro"));
   }
   return h("svg", { className: "cc-svg", viewBox: "0 0 " + Math.max(width, 120) + " 92", role: "img",
     "aria-label": "How the loop ran: " + nodes.join(", ") }, parts);
 }
 
-function FindingRow({ finding, busy, onDecide }) {
-  const state = finding.queued ? "queued for Kiro" : finding.fixed ? "fixed" : "open";
+// The state chip of one finding. An open finding of a stopped run (stoppedAt is the last review round)
+// was not sent anywhere: only a give_to_kiro decision queues it.
+export function findingState(finding, stoppedAt) {
+  if (finding.queued) return "queued for Kiro";
+  if (finding.fixed) return "fixed";
+  return stoppedAt !== null && stoppedAt !== undefined ? "not sent, run stopped at round " + stoppedAt : "open";
+}
+
+function FindingRow({ finding, run, stoppedAt, busy, onDecide }) {
+  const state = findingState(finding, stoppedAt);
   return h("li", { className: "cc-finding" },
     h("div", { className: "cc-step-head" },
       finding.severity ? h(Chip, { tone: finding.severity === "P1" ? "red" : "amber", text: finding.severity }) : null,
       h(Chip, { tone: finding.fixed ? "green" : finding.queued ? "neutral" : "amber", text: state }),
-      finding.file_line ? h("span", { className: "cc-muted" }, finding.file_line) : null,
+      finding.file_line ? h("span", { className: "cc-muted" }, tidy(finding.file_line, run)) : null,
       list(finding.requirement_ids).length ? h("span", { className: "cc-muted" }, "requirements " + finding.requirement_ids.join(", ")) : null),
-    h("pre", { className: "cc-pre" }, finding.text),
+    h("pre", { className: "cc-pre" }, tidy(finding.text, run)),
     finding.queued
       ? h("button", { type: "button", className: "cc-btn", disabled: true }, "Queued for Kiro, round " + show(finding.queued_round))
       : finding.open
@@ -553,14 +645,19 @@ function LoopDetails({ run, busy, error, onDecide }) {
   const findings = list(run.findings);
   const rounds = [];
   findings.forEach((f) => { if (rounds.indexOf(f.round) < 0) rounds.push(f.round); });
+  const reviewRounds = list(run.steps).filter((s) => s && s.step === "review" && isNum(s.round)).map((s) => s.round);
+  const stoppedAt = isStopped(run) && reviewRounds.length ? Math.max(...reviewRounds) : null;
+  const count = findings.length;
   return h("div", null,
-    h(Disclosure, { title: "How the loop ran, and " + findings.length + " " + reviewerName(run) + " findings verbatim", defaultOpen: true },
+    h(Disclosure, {
+      title: "How the loop ran, and " + count + " " + reviewerName(run) + (count === 1 ? " finding verbatim" : " findings verbatim"),
+      defaultOpen: true },
       h(LoopSvg, { run }),
       rounds.length
         ? rounds.map((rnd) => h("div", { key: rnd },
           h("div", { className: "cc-round" }, "Round " + rnd),
           h("ul", { className: "cc-steps" }, findings.filter((f) => f.round === rnd).map((f) =>
-            h(FindingRow, { key: f.id, finding: f, busy, onDecide })))))
+            h(FindingRow, { key: f.id, finding: f, run, stoppedAt, busy, onDecide })))))
         : h("p", { className: "cc-muted" }, "No findings were recorded.")),
     error ? h("p", { className: "cc-error", role: "alert" }, error) : null);
 }
@@ -572,7 +669,7 @@ function RunCard({ run, index, onDecide }) {
   const bodyId = "cc-body-" + index;
   const guard = list(run.guard);
   const badge = badgeFor(run);
-  const waiting = run.state === "awaiting approval";
+  const waiting = isReady(run);
   const decide = async (action, findingId) => {
     setBusy(true);
     setError(null);
@@ -590,7 +687,7 @@ function RunCard({ run, index, onDecide }) {
     h(Track, { run }),
     h(Meta, { run }),
     waiting ? h(ApprovalBar, { run, busy, error, onDecide: decide }) : null,
-    isStopped(run) ? h(LoopDetails, { run, busy, error, onDecide: decide }) : null,
+    hasLoop(run) ? h(LoopDetails, { run, busy, error: waiting ? null : error, onDecide: decide }) : null,
     h("button", {
       type: "button", className: "cc-toggle", "aria-expanded": open ? "true" : "false",
       "aria-controls": bodyId, onClick: () => setOpen(!open),
@@ -600,7 +697,7 @@ function RunCard({ run, index, onDecide }) {
       ? h("div", { id: bodyId, className: "cc-body" },
         h(Timeline, { run }),
         h("h3", null, "Guard events"),
-        h(Guard, { events: guard }))
+        h(Guard, { events: guard, run }))
       : null);
 }
 
@@ -632,7 +729,7 @@ function Board() {
     !runs.length ? h(Empty)
       : shown.length ? shown.map((run, i) => h(RunCard, { key: run.run_id, run, index: i, onDecide }))
         : h("p", { className: "cc-muted" }, "No runs match this tile."),
-    skipped ? h("p", { className: "cc-muted" }, skipped + " ledger line(s) skipped as unreadable.") : null);
+    skipped ? h("p", { className: "cc-muted" }, plural(skipped, "ledger line", "ledger lines") + " skipped as unreadable.") : null);
 }
 
 export default function CrosscheckPage() {
