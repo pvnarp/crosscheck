@@ -74,7 +74,7 @@ Crosscheck and Coldspot as explicit roots."
   `guard.py` and `install_guard.py`, with their tests. The guard keeps `--root`, `--also-root`, the default
   root and every other rule. The event cwd stays the base for relative paths.
 - Each agent has one preToolUse hook:
-  `python3 '{APP_ROOT}/crosscheck/guard.py' --root '/Users/pvnarp/Documents/Projects/crosscheck' --also-root '/Users/pvnarp/Documents/Projects/hackathon-kiroween-2026'`.
+  `python3 '{APP_ROOT}/crosscheck/guard.py' --root '<Crosscheck checkout>' --also-root '<Coldspot checkout>'`.
   The reviewer keeps `python3 '{APP_ROOT}/crosscheck/stop_hook.py' --root '{APP_DATA}'`.
 - The two roots are the owner's Mac paths. Another machine must edit them in the three agent files.
 - Crew substitutes JSON-escaped values into the agent JSON, decodes it, and runs the command with `/bin/sh -c`.
