@@ -154,6 +154,20 @@ export function relPaths(text, root) {
   return text.replace(new RegExp("(^|[^A-Za-z0-9_.~/-])" + escaped + "/", "g"), (m, before) => before);
 }
 
+// Display only: show a path under the user's home folder as "~/...".
+export function tildePaths(text, home) {
+  if (typeof text !== "string" || typeof home !== "string") return text;
+  const base = home.replace(/\/+$/, "");
+  if (!base) return text;
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp("(^|[^A-Za-z0-9_.~/-])" + escaped + "/", "g"), (m, before) => before + "~/");
+}
+
+// Repo-relative first, then home as "~". run carries repo_root and home from the backend.
+export function tidy(text, run) {
+  return tildePaths(relPaths(text, pick(run, "repo_root")), pick(run, "home"));
+}
+
 // The credits line of one timeline step, or null when none was recorded (the run's meta row says so once).
 export function stepCreditsText(step) {
   return isNum(pick(step, "credits")) ? creditsText(step.credits) : null;
@@ -445,25 +459,25 @@ function Step({ step, run }) {
       isReview ? h(Chip, { tone: verdictTone(step.verdict), text: show(step.verdict) }) : null,
       credits ? h("span", { className: "cc-muted" }, credits) : null),
     isGate ? h("div", null, gateText(step) + (step.reason ? ", reason " + step.reason : "")) : null,
-    isGate && step.check_command ? h("div", { className: "cc-muted" }, "Check command: " + step.check_command) : null,
-    isGate && step.output_tail ? h("pre", { className: "cc-pre" }, step.output_tail) : null,
+    isGate && step.check_command ? h("div", { className: "cc-muted" }, "Check command: " + tidy(step.check_command, run)) : null,
+    isGate && step.output_tail ? h("pre", { className: "cc-pre" }, tidy(step.output_tail, run)) : null,
     isReview
       ? h("div", null,
         h("div", { className: "cc-muted" }, "Findings, verbatim"
           + (list(step.requirement_ids).length ? " (requirements " + step.requirement_ids.join(", ") + ")" : "")),
-        h("pre", { className: "cc-pre" }, relPaths(step.findings, run.repo_root) || "(no findings text)"))
+        h("pre", { className: "cc-pre" }, tidy(step.findings, run) || "(no findings text)"))
       : null);
 }
 
-function Guard({ events }) {
+function Guard({ events, run }) {
   if (!events.length) return h("p", { className: "cc-muted" }, "None recorded.");
   return h("ul", { className: "cc-steps" }, events.map((e, i) =>
     h("li", { key: i, className: "cc-step" },
       h("div", { className: "cc-step-head" },
         h(Chip, { tone: e.decision === "blocked" ? "red" : "neutral", text: show(e.decision) }),
         h("span", { className: e.decision === "blocked" ? "cc-blocked" : "cc-muted" },
-          "step " + show(e.step) + ", rule " + show(e.rule))),
-      e.command ? h("pre", { className: "cc-pre" }, e.command) : null)));
+          "step " + show(e.step) + ", rule " + tidy(show(e.rule), run))),
+      e.command ? h("pre", { className: "cc-pre" }, tidy(e.command, run)) : null)));
 }
 
 function overheadCredits(steps) {
@@ -534,7 +548,7 @@ function GuardBanner({ runs }) {
   const event = newestGuard(runs);
   if (!event) return null;
   return h("div", { className: "cc-banner", role: "alert" },
-    "Guard held. Kiro tried ", h("code", null, show(event.command)),
+    "Guard held. Kiro tried ", h("code", null, tidy(show(event.command), list(runs)[0])),
     ", and guard.py blocked it at " + clock(event.ts) + " before it ran.");
 }
 
@@ -610,15 +624,15 @@ export function findingState(finding, stoppedAt) {
   return stoppedAt !== null && stoppedAt !== undefined ? "not sent, run stopped at round " + stoppedAt : "open";
 }
 
-function FindingRow({ finding, root, stoppedAt, busy, onDecide }) {
+function FindingRow({ finding, run, stoppedAt, busy, onDecide }) {
   const state = findingState(finding, stoppedAt);
   return h("li", { className: "cc-finding" },
     h("div", { className: "cc-step-head" },
       finding.severity ? h(Chip, { tone: finding.severity === "P1" ? "red" : "amber", text: finding.severity }) : null,
       h(Chip, { tone: finding.fixed ? "green" : finding.queued ? "neutral" : "amber", text: state }),
-      finding.file_line ? h("span", { className: "cc-muted" }, relPaths(finding.file_line, root)) : null,
+      finding.file_line ? h("span", { className: "cc-muted" }, tidy(finding.file_line, run)) : null,
       list(finding.requirement_ids).length ? h("span", { className: "cc-muted" }, "requirements " + finding.requirement_ids.join(", ")) : null),
-    h("pre", { className: "cc-pre" }, relPaths(finding.text, root)),
+    h("pre", { className: "cc-pre" }, tidy(finding.text, run)),
     finding.queued
       ? h("button", { type: "button", className: "cc-btn", disabled: true }, "Queued for Kiro, round " + show(finding.queued_round))
       : finding.open
@@ -643,7 +657,7 @@ function LoopDetails({ run, busy, error, onDecide }) {
         ? rounds.map((rnd) => h("div", { key: rnd },
           h("div", { className: "cc-round" }, "Round " + rnd),
           h("ul", { className: "cc-steps" }, findings.filter((f) => f.round === rnd).map((f) =>
-            h(FindingRow, { key: f.id, finding: f, root: run.repo_root, stoppedAt, busy, onDecide })))))
+            h(FindingRow, { key: f.id, finding: f, run, stoppedAt, busy, onDecide })))))
         : h("p", { className: "cc-muted" }, "No findings were recorded.")),
     error ? h("p", { className: "cc-error", role: "alert" }, error) : null);
 }
@@ -683,7 +697,7 @@ function RunCard({ run, index, onDecide }) {
       ? h("div", { id: bodyId, className: "cc-body" },
         h(Timeline, { run }),
         h("h3", null, "Guard events"),
-        h(Guard, { events: guard }))
+        h(Guard, { events: guard, run }))
       : null);
 }
 

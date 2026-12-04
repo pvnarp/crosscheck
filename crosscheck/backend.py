@@ -215,8 +215,40 @@ def _root_of(one):
     return None
 
 
+_ABS_PATH = re.compile(r"(?<![A-Za-z0-9_.~/-])(/[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*)")
+
+
+def _git_root_above(path):
+    """The nearest folder at or above path that holds a .git entry (exists check only), else None."""
+    folder = os.path.dirname(path)
+    while True:
+        if os.path.exists(os.path.join(folder, ".git")):
+            return folder
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+
+
+def _root_from_findings(run):
+    """Fallback repo root: walk up from each absolute path in the run's findings to a .git folder."""
+    texts = [st.get("findings") for st in run["steps"]]
+    for item in run["findings"]:
+        texts.extend((item.get("file_line"), item.get("text")))
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        for found in _ABS_PATH.findall(text):
+            root = _git_root_above(found)
+            if root:
+                return root
+    return None
+
+
 def _fold_all(path):
-    """(runs, skipped). Each run also carries repo_root (display only, never written to a ledger)."""
+    """(runs, skipped). Each run also carries repo_root and home (display only, never written to a
+    ledger). repo_root comes from the ledger's .crosscheck folder, else from a .git folder above an
+    absolute path in the run's findings."""
     paths = [path] if isinstance(path, str) else list(path)
     events, skipped, roots = [], 0, {}
     for one in paths:
@@ -228,7 +260,8 @@ def _fold_all(path):
             roots.setdefault(ev["run_id"], root)
     runs = ledger.fold(events)["runs"]
     for run in runs:
-        run["repo_root"] = roots.get(run["run_id"])
+        run["repo_root"] = roots.get(run["run_id"]) or _root_from_findings(run)
+        run["home"] = os.path.expanduser("~")
     return runs, skipped
 
 
