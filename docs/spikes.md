@@ -176,6 +176,7 @@ On 2026-12-04, Claude Code opened the run board in the Crew host, with the insta
   ![The needs-approval tile](img/run-board-2-needs-approval-tile.png)
 - **Approve:** clicking Approve on take 2 posted `POST /api/decision`. The ledger gained `{"kind": "decision", "run_id": "run-12-1-e2e-take2", "action": "approve"}`, and the card turned to "Approved, by you, Marked done on the next loop turn".
   - This approval was a mistake by the tester: the owner had said not to approve take 2. Nothing ran from it, because no loop is running on that run.
+  - **Removed, on the owner's instruction (2026-12-04):** the stray approve line was deleted from take 2's ledger. The file was backed up first, outside the repo, and the other four lines are byte-identical to the backup. The board shows take 2 as "Ready for approval" again. Nothing else in take 2 was changed.
 - **Send back:** "Give this to Kiro as one more round" on take 1 posted a decision. The ledger gained `{"kind": "decision", "run_id": "run-12-1-e2e", "action": "give_to_kiro", "finding_id": "2.1"}`.
 
   ![The board after both decisions](img/run-board-3-after-decisions.png)
