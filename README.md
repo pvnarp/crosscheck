@@ -75,6 +75,20 @@ Limits:
   print a unittest summary shows its exit code only.
 - The page was checked by text tests and one render with a stub of React, not in the Crew host.
 
+## The run board
+
+The Crosscheck page is a run board: one card per run, with a track of the steps and, on a run that waits
+for a person, an approval bar. The bar has two buttons. Approve records your approval. "Give this to Kiro as
+one more round" sends the reviewer's findings back to Kiro. Each button sends `POST /api/decision` to the
+app backend, which checks the run's state in the ledger and appends one `decision` line. A second decision
+on the same run is refused with 409.
+
+Limit: a decision is acted on at the next loop turn, not at once. The button only writes the ledger line.
+The loop reads it the next time it asks for the next task, and a queued round shows as "Queued for Kiro".
+The page cannot approve a Crew workflow gate (no app API for it was found), so the ledger line is the
+route. The Crew backends this loop can use, Claude Code and Codex, are Experimental. The board has been
+checked by text tests, not yet in the Crew host.
+
 ## The dev container
 
 Crew runs as the native Kiro Crew app, so there is no Crew container. `compose.yaml` has one `dev`

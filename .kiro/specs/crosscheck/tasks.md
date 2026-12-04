@@ -348,3 +348,4 @@ and say why one looks wrong.
     use each tile, approve one card and send one back, see the ledger event, and take screenshots into
     `docs/spikes.md` under "Run board". Record only what was seen and what was not tested.
     _Requirements: 15.15, 15.9, 15.12_
+    README part done; live check open
