@@ -12,8 +12,9 @@ import re
 import time
 
 SCHEMA = 1
-KINDS = ("run_started", "step", "approval", "run_finished", "credits", "guard")
+KINDS = ("run_started", "step", "approval", "run_finished", "credits", "guard", "decision")
 GUARD_DECISIONS = ("allowed", "blocked")
+DECISION_ACTIONS = ("approve", "send_back", "give_to_kiro")
 TEXT_LIMIT = 4000
 SHORT_LIMIT = 300
 MAX_IDS = 50
@@ -30,6 +31,8 @@ FIELDS = {
     # IAC-733: a run label, a guard event's rule, and the diff numbers of a gate step.
     "label": "short", "rule": "short", "diff_files": "count", "lines_added": "count",
     "lines_removed": "count",
+    # IAC-736: a person's decision on a run or one finding.
+    "action": "short", "finding_id": "short", "at": "short",
 }
 
 _SECRETS = [
@@ -103,6 +106,10 @@ def _required_ok(event):
         return _is_str(event.get("outcome")) and _optional_credits_ok(event)
     if kind == "guard":
         return _is_str(event.get("step")) and event.get("decision") in GUARD_DECISIONS
+    if kind == "decision":
+        if event.get("action") not in DECISION_ACTIONS or not _is_str(event.get("at")):
+            return False
+        return event["action"] != "give_to_kiro" or _is_str(event.get("finding_id"))
     return True
 
 
@@ -242,6 +249,95 @@ def parse_test_counts(output_tail):
 
 
 
+_MARKER = re.compile(r"^ ?(?:\d{1,3}[.)]|[-*\u2022])\s+")
+_SEVERITY = re.compile(r"\[(P\d|critical|high|medium|low|info|nit|blocker|major|minor)\]", re.I)
+_FILE_LINE = re.compile(r"([A-Za-z0-9_./\\-]+\.[A-Za-z][A-Za-z0-9]*:\d+)")
+_REQ_PHRASE = re.compile(r"[Rr]equirements?\s+(\d+(?:\.\d+)*(?:\s*(?:,|and|or|&)\s*\d+(?:\.\d+)*)*)")
+_REQ_ID = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _split_findings(text):
+    """The findings of one review, one string each. Lines that start with a list marker (1. or - or *)
+    start a finding. Text with no marker is one finding."""
+    lines = text.split("\n")
+    starts = [i for i, line in enumerate(lines) if _MARKER.match(line)]
+    if not starts:
+        return [text.strip()] if text.strip() else []
+    items = []
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        body = [_MARKER.sub("", lines[start], 1)] + lines[start + 1:end]
+        item = "\n".join(body).strip()
+        if item:
+            items.append(item)
+    return items
+
+
+def _finding(rnd, number, text):
+    sev = _SEVERITY.search(text)
+    where = _FILE_LINE.search(text)
+    reqs = []
+    for phrase in _REQ_PHRASE.findall(text):
+        for rid in _REQ_ID.findall(phrase):
+            if rid not in reqs:
+                reqs.append(rid)
+    return {"id": "%d.%d" % (rnd, number), "round": rnd, "text": text,
+            "severity": sev.group(1).upper() if sev else None,
+            "file_line": where.group(1) if where else None, "requirement_ids": reqs,
+            "open": True, "fixed": False, "queued": False, "queued_round": None}
+
+
+def _same_finding(a, b):
+    if a["file_line"] is not None and a["file_line"] == b["file_line"]:
+        return True
+    norm = lambda t: re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()  # noqa: E731
+    return norm(a["text"]) == norm(b["text"])
+
+
+def _run_findings(steps):
+    """Findings of every review step, with ids <round>.<n>. A finding is fixed when a later round's
+    review does not report it again (matched by file:line or by text)."""
+    reviews, counts = [], {}
+    for st in steps:
+        if st["step"] != "review":
+            continue
+        found = []
+        if st["verdict"] == "NEEDS_CHANGES" and isinstance(st["findings"], str) and st["round"] is not None:
+            for text in _split_findings(st["findings"]):
+                counts[st["round"]] = counts.get(st["round"], 0) + 1
+                found.append(_finding(st["round"], counts[st["round"]], text))
+        reviews.append((st["round"], found))
+    for i, (rnd, found) in enumerate(reviews):
+        later = next((f for r, f in reviews[i + 1:] if rnd is not None and r is not None and r > rnd), None)
+        if later is None:
+            continue
+        for item in found:
+            if not any(_same_finding(item, other) for other in later):
+                item["open"], item["fixed"] = False, True
+    return [item for _, found in reviews for item in found]
+
+
+def _apply_decisions(run, decisions):
+    """Fold a run's decision events (in file order) into run["decision"], its findings and its state."""
+    rounds = [st["round"] for st in run["steps"] if st["round"] is not None]
+    for dec in decisions:
+        action = dec["action"]
+        if action == "give_to_kiro":
+            for item in run["findings"]:
+                if item["id"] == dec.get("finding_id") and not item["queued"]:
+                    item["queued"], item["open"] = True, False
+                    item["queued_round"] = (max(rounds) if rounds else 0) + 1
+        elif run["decision"] is None:
+            run["decision"] = {"action": action, "at": dec.get("at"), "ts": dec.get("ts")}
+    chosen = run["decision"]
+    if chosen and run["outcome"] is None:
+        if chosen["action"] == "approve":
+            run["state"], run["tone"] = "approved", "green"
+            run["approval"] = {"decision": "approved", "by": "you", "ts": chosen["ts"]}
+        else:
+            run["state"], run["tone"] = "back to kiro", "amber"
+
+
 def _state(run):
     """(state, tone) for a run: its outcome when finished, else awaiting approval or in progress."""
     outcome = run["outcome"]
@@ -259,16 +355,16 @@ def fold(events, skipped=0):
     Beyond the ledger fields, each run carries what the dashboard needs, all derived here so the
     backend stays read only: label, run_credits, state and tone (the chip), diff (the latest gate's
     diff numbers, or None), guard (the run's guard events) and tests on each gate step."""
-    runs, by_id = [], {}
+    runs, by_id, decisions = [], {}, {}
     for ev in events:
         run = by_id.get(ev["run_id"])
-        if run is None and ev["kind"] == "credits":
+        if run is None and ev["kind"] in ("credits", "decision"):
             continue
         if run is None:
             run = {"run_id": ev["run_id"], "task_id": ev["task_id"], "steps": [], "gate": None,
                    "verdict": None, "approval": None, "outcome": None, "reason": None,
                    "credits": None, "label": None, "run_credits": None, "guard": [],
-                   "diff": None, "state": None, "tone": None}
+                   "diff": None, "state": None, "tone": None, "decision": None, "findings": []}
             for key in _RUN_KEYS:
                 run[key] = None
             by_id[ev["run_id"]] = run
@@ -288,6 +384,9 @@ def fold(events, skipped=0):
                     break
         elif kind == "approval":
             run["approval"] = {"decision": ev.get("decision"), "by": ev.get("by"), "ts": ev.get("ts")}
+        elif kind == "decision":
+            decisions.setdefault(ev["run_id"], []).append(
+                {k: ev.get(k) for k in ("action", "finding_id", "at", "ts")})
         elif kind == "guard":
             run["guard"].append({k: ev.get(k) for k in ("step", "round", "decision", "rule", "command",
                                                         "ts")})
@@ -322,4 +421,6 @@ def fold(events, skipped=0):
             given.append(run["run_credits"])
         run["credits"] = sum(given) if given else None
         run["state"], run["tone"] = _state(run)
+        run["findings"] = _run_findings(run["steps"])
+        _apply_decisions(run, decisions.get(run["run_id"], []))
     return {"runs": runs, "skipped": skipped}

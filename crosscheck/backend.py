@@ -1,8 +1,9 @@
-"""Read-only backend for the Crosscheck page.
+"""Backend for the Crosscheck page.
 
-Routes (GET only): /health (no auth), /api/ledger, /api/ledger/<task>. Every route but /health
-checks the gateway's X-KiroCrew-Proxy signature first. The server binds 127.0.0.1 on the PORT the
-gateway assigns and never writes. Run as `python3 crosscheck/backend.py`.
+GET routes: /health (no auth), /api/ledger, /api/ledger/<task>. One POST route: /api/decision, which
+appends one decision event to the ledger and nothing else (IAC-736). Every route but /health checks
+the gateway's X-KiroCrew-Proxy signature first. The server binds 127.0.0.1 on the PORT the gateway
+assigns. Run as `python3 crosscheck/backend.py`.
 """
 import hashlib
 import hmac
@@ -11,6 +12,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from urllib.parse import unquote
 
@@ -24,6 +26,7 @@ DEFAULT_LEDGER = os.path.join(repo.default_root(), ".crosscheck", "ledger.jsonl"
 PROXY_HEADER = "X-KiroCrew-Proxy"
 MAX_SKEW = 60
 MAX_BODY = 65536
+MAX_DECISION_BODY = 4096
 _TASK_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
@@ -143,11 +146,83 @@ def _task_id(raw):
     return task if _TASK_ID.match(task) else None
 
 
+_FINDING_ID = re.compile(r"^\d{1,4}\.\d{1,4}$")
+_DECISION_FIELDS = ("run_id", "action", "finding_id")
+_WRITE_LOCK = threading.Lock()
+
+
+def _now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _find_run(paths, run_id):
+    """(ledger path, folded run) for the first ledger file that holds run_id, else (None, None)."""
+    for one in ([paths] if isinstance(paths, str) else list(paths)):
+        events, _ = ledger.read_events(one)
+        for run in ledger.fold(events)["runs"]:
+            if run["run_id"] == run_id:
+                return one, run
+    return None, None
+
+
+def decide(body, path):
+    """Validate and record one decision. (status, payload)."""
+    if len(body) > MAX_DECISION_BODY:
+        return 413, {"error": "body_too_large"}
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return 400, {"error": "bad_json"}
+    if not isinstance(data, dict) or any(k not in _DECISION_FIELDS for k in data):
+        return 400, {"error": "bad_body"}
+    run_id, action, finding = data.get("run_id"), data.get("action"), data.get("finding_id")
+    if not isinstance(run_id, str) or not run_id or len(run_id) > ledger.SHORT_LIMIT:
+        return 400, {"error": "bad_run_id"}
+    if action not in ledger.DECISION_ACTIONS:
+        return 400, {"error": "bad_action"}
+    if action == "give_to_kiro":
+        if not isinstance(finding, str) or not _FINDING_ID.match(finding):
+            return 400, {"error": "bad_finding_id"}
+    elif "finding_id" in data:
+        return 400, {"error": "bad_finding_id"}
+    with _WRITE_LOCK:
+        where, run = _find_run(path, run_id)
+        if run is None:
+            return 404, {"error": "unknown_run"}
+        if action == "give_to_kiro":
+            ok = run["outcome"] == "needs_human" and any(
+                f["id"] == finding and f["open"] for f in run["findings"])
+        else:
+            ok = run["state"] == "awaiting approval" and run["decision"] is None
+        if not ok:
+            return 409, {"error": "state_does_not_allow_it"}
+        event = {"schema": ledger.SCHEMA, "kind": "decision", "run_id": run["run_id"],
+                 "task_id": run["task_id"], "action": action, "at": _now_iso()}
+        if action == "give_to_kiro":
+            event["finding_id"] = finding
+        try:
+            ledger.append(where, event)
+        except (OSError, ValueError):
+            return 500, {"error": "write_failed"}
+    return 200, {"ok": True, "run_id": run_id, "action": action}
+
+
 def handle(method, target, headers, body, path, verifier):
     """(status, payload, extra headers) for one request. Never raises for a bad request."""
+    route = target.split("?", 1)[0]
+    if route == "/api/decision":
+        if method != "POST":
+            return 405, {"error": "method_not_allowed"}, {"Allow": "POST"}
+        try:
+            allowed = bool(verifier(headers, method, target, body))
+        except Exception:
+            allowed = False
+        if not allowed:
+            return 401, {"error": "unauthorized"}, {}
+        status, payload = decide(body, path)
+        return status, payload, {}
     if method != "GET":
         return 405, {"error": "method_not_allowed"}, {"Allow": "GET"}
-    route = target.split("?", 1)[0]
     if route == "/health":
         return 200, {"ok": True}, {}
     try:
