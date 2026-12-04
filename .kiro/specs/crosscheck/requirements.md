@@ -400,3 +400,32 @@ chose and nothing ships unapproved.
     tested. Existing ledger fixtures SHALL still render.
 15. THE README SHALL name the board, the decision route and the limit that a decision is recorded in the
     ledger and acted on by the next loop turn.
+
+### Requirement 16: Run board polish (IAC-738)
+
+**User story:** As the person who approves each task, I want the run board to say what the ledger says, in
+plain wording and with readable paths, so that no card contradicts its own review.
+
+#### Acceptance criteria
+
+1. WHEN a run's outcome is `needs_human` with the single reason `approval_unavailable` and its last review
+   is PASS, THE fold SHALL give it the state "awaiting approval", and THE page SHALL show it as "Ready for
+   approval" with "Send back to Kiro" and "Approve", like any other run waiting for approval. A decision on it
+   SHALL change its state as for any run waiting for approval. A run that stopped with a failed review
+   SHALL keep the "Needs a human" wording. The card's sentence SHALL follow the outcome reason. Nothing is
+   written to a ledger to do this.
+2. THE page SHALL show each finding's file path relative to the repo the run worked on, in the finding's
+   header line and in the displayed finding text, by removing the run's repo root prefix when it is present.
+   THE ledger text SHALL stay verbatim. THE backend SHALL add `repo_root` to each run for display, taken from
+   the folder that holds the ledger's `.crosscheck` folder, and writes nothing.
+3. THE loop picture SHALL draw the dashed "N findings sent back to Kiro" arc for every run whose earlier
+   review rounds had findings, counted from the review rounds in the data, with the right singular or plural.
+4. WHEN a run stopped and no `give_to_kiro` decision queued a finding, THE page SHALL say the finding was not
+   sent because the run stopped at round N (the last review round). "Queued for Kiro, round N+1" SHALL show
+   only for a finding that a `give_to_kiro` decision queued.
+5. THE page SHALL use the singular for a count of one in every count label. Rounds SHALL be numbered from 1
+   for every run, with a fix round following the round of the review before it, and a step title SHALL not
+   repeat the word "round". "credits not recorded" SHALL show once per run, in its meta row. WHEN no run has
+   credits, THE credits tile SHALL read "Kiro credits: not recorded" with no number.
+6. THE "needs your approval" count SHALL equal the number of cards shown as Ready for approval, and SHALL be
+   computed from the folded ledger on every load.

@@ -520,3 +520,27 @@ unchanged, `next-task` output for each decision. `tests/test_runboard.py` follow
 page text checks (labels, tokens, no `fetch` of remote hosts, no font URL, reduced-motion rule, no em or en
 dash), and the pure functions run with `node` if the dev container has it (skipped, and said so, when not).
 The visual render is checked live in task 15.9 only.
+
+## Run board polish (IAC-738)
+
+Display and fold changes only. The loop, the ledger format and the decision route are unchanged.
+
+- Ready for approval: `ledger._approval_ready(run)` is true for outcome `needs_human`, reason
+  `approval_unavailable` and a last review of PASS. `_state` then gives "awaiting approval", and
+  `_apply_decisions` lets a decision change that state as it does for a run with no outcome. The route's own
+  check (state "awaiting approval", no decision yet) then accepts approve and send back unchanged. The page
+  has one test, `isReady(run)`, used by the approval tile, the badge and the approval bar, so the count and
+  the cards cannot differ. The "sent back to a human" tile and `isStopped` use state "needs_human". A run with
+  outcome `needs_human` keeps its loop picture and findings; its last node reads "Approval" instead of
+  "Stopped" when it is ready. The card sentence reads the review verdict and reason.
+- Paths: `backend._fold_all` adds `repo_root` to each run (the folder holding the ledger's `.crosscheck`
+  folder, else null). `relPaths(text, root)` in the page removes `root + "/"` where it starts a path, and is
+  applied to the finding header and text and to the timeline's findings text.
+- Loop arc: `sentBack(run)` counts findings of every review round before the last review step's round. The
+  last round is taken from review steps, not findings, because a passing last review has no findings.
+- Not sent: a finding that is open on a stopped run shows "not sent, run stopped at round N", N the last review
+  round. A `give_to_kiro` decision still shows "queued for Kiro" and the disabled "Queued for Kiro, round N+1".
+- Text: `plural`, `displayRound` (build round 0 shows as 1, a fix round is the earlier review round plus 1),
+  `stepCreditsText` (null when unknown), `creditsTile`.
+- Tests: `tests/test_runboard.py` (page functions through node, fold and backend checks) with the fixture
+  `tests/fixtures/ledger_take4.jsonl`.

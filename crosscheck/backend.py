@@ -207,6 +207,31 @@ def decide(body, path):
     return 200, {"ok": True, "run_id": run_id, "action": action}
 
 
+def _root_of(one):
+    """The repo a ledger file belongs to: the folder that holds its .crosscheck folder, else None."""
+    folder = os.path.dirname(os.path.abspath(one))
+    if os.path.basename(folder) == ".crosscheck":
+        return os.path.dirname(folder)
+    return None
+
+
+def _fold_all(path):
+    """(runs, skipped). Each run also carries repo_root (display only, never written to a ledger)."""
+    paths = [path] if isinstance(path, str) else list(path)
+    events, skipped, roots = [], 0, {}
+    for one in paths:
+        got, bad = ledger.read_events(one)
+        events.extend(got)
+        skipped += bad
+        root = _root_of(one)
+        for ev in got:
+            roots.setdefault(ev["run_id"], root)
+    runs = ledger.fold(events)["runs"]
+    for run in runs:
+        run["repo_root"] = roots.get(run["run_id"])
+    return runs, skipped
+
+
 def handle(method, target, headers, body, path, verifier):
     """(status, payload, extra headers) for one request. Never raises for a bad request."""
     route = target.split("?", 1)[0]
@@ -232,15 +257,14 @@ def handle(method, target, headers, body, path, verifier):
     if not allowed:
         return 401, {"error": "unauthorized"}, {}
     if route == "/api/ledger":
-        events, skipped = _read_all(path)
-        runs = ledger.fold(events)["runs"]
+        runs, skipped = _fold_all(path)
         return 200, {"runs": list(reversed(runs)), "skipped": skipped}, {}
     if route.startswith("/api/ledger/"):
         task = _task_id(route[len("/api/ledger/"):])
         if task is None:
             return 404, {"error": "not_found"}, {}
-        events, skipped = _read_all(path)
-        runs = [r for r in ledger.fold(events)["runs"] if r["task_id"] == task]
+        runs, skipped = _fold_all(path)
+        runs = [r for r in runs if r["task_id"] == task]
         if not runs:
             return 404, {"error": "not_found"}, {}
         return 200, {"task_id": task, "runs": list(reversed(runs)), "skipped": skipped}, {}

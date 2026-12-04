@@ -330,7 +330,7 @@ def _apply_decisions(run, decisions):
         elif run["decision"] is None:
             run["decision"] = {"action": action, "at": dec.get("at"), "ts": dec.get("ts")}
     chosen = run["decision"]
-    if chosen and run["outcome"] is None:
+    if chosen and (run["outcome"] is None or _approval_ready(run)):
         if chosen["action"] == "approve":
             run["state"], run["tone"] = "approved", "green"
             run["approval"] = {"decision": "approved", "by": "you", "ts": chosen["ts"]}
@@ -338,8 +338,19 @@ def _apply_decisions(run, decisions):
             run["state"], run["tone"] = "back to kiro", "amber"
 
 
+def _approval_ready(run):
+    """IAC-738: a run that ended needs_human only because the headless workflow could not call
+    ctx.approve (reason approval_unavailable), after a last review that passed. A person can still
+    approve it, so it reads as awaiting approval. The ledger keeps the outcome as written."""
+    verdict = run["verdict"]
+    return (run["outcome"] == "needs_human" and run["reason"] == "approval_unavailable"
+            and bool(verdict) and verdict.get("verdict") == "PASS")
+
+
 def _state(run):
     """(state, tone) for a run: its outcome when finished, else awaiting approval or in progress."""
+    if _approval_ready(run):
+        return "awaiting approval", "neutral"
     outcome = run["outcome"]
     if outcome:
         return outcome, _TONES.get(outcome, "neutral")
