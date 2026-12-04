@@ -164,3 +164,25 @@ Limits:
 - None of this has been replayed through live Crew dispatch yet. S3 recorded no write event, so if Crew sends
   ordinary writes without a target the guard can read, they will be denied, and that will show up on the
   first Crew task.
+
+## Run board (task 15.9 live check)
+
+On 2026-12-04, Claude Code opened the run board in the Crew host, with the installed app on main `f4ff0b4`, in Chromium at 1400 x 1000. It read three ledgers: take 1, take 2 and take 4.
+
+![The run board with three runs](img/run-board-1-board.png)
+
+- **Tiles:** "all runs" (3), "needs your approval" (1) and "sent back to a human" (2). Each one filtered the cards as labelled. The approval tile showed only take 2.
+
+  ![The needs-approval tile](img/run-board-2-needs-approval-tile.png)
+- **Approve:** clicking Approve on take 2 posted `POST /api/decision`. The ledger gained `{"kind": "decision", "run_id": "run-12-1-e2e-take2", "action": "approve"}`, and the card turned to "Approved, by you, Marked done on the next loop turn".
+  - This approval was a mistake by the tester: the owner had said not to approve take 2. Nothing ran from it, because no loop is running on that run.
+- **Send back:** "Give this to Kiro as one more round" on take 1 posted a decision. The ledger gained `{"kind": "decision", "run_id": "run-12-1-e2e", "action": "give_to_kiro", "finding_id": "2.1"}`.
+
+  ![The board after both decisions](img/run-board-3-after-decisions.png)
+- **No errors:** none in the page or console during the check.
+- **Found, not fixed:** on take 4, the "Needs a human" card says "The review still found problems after the one fix round". In fact review 2 passed and the run stopped at `approval_unavailable`. The sentence should follow the outcome reason.
+- **Not tested:**
+  - the loop acting on a decision at its next turn;
+  - a second decision on the same run (the 409 refusal);
+  - dark mode;
+  - phone width.
