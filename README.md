@@ -16,7 +16,6 @@ Crosscheck is a Kiro Crew app that runs a repo's Kiro spec one task at a time. F
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-1F6FEB"></a>
   <a href="#what-is-experimental"><img alt="Codex and Claude Code backends: Experimental" src="https://img.shields.io/badge/Codex_and_Claude_backends-Experimental-B8860B"></a>
   <a href="https://github.com/pvnarp/coldspot"><img alt="Built alongside Coldspot" src="https://img.shields.io/badge/Built_alongside-Coldspot-0A7D5C"></a>
-  <!-- VIDEO_URL: demo video badge goes here -->
 </p>
 
 **Kiro builds each task. A second model reviews it.**
