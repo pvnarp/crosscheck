@@ -186,3 +186,29 @@ On 2026-12-04, Claude Code opened the run board in the Crew host, with the insta
   - a second decision on the same run (the 409 refusal);
   - dark mode;
   - phone width.
+
+## End-to-end run (task 12.1)
+
+Take 4, 2026-12-04, run by Claude Code on the owner's go-ahead, through the app's own workflow script in Crew (Crew 0.14.1). Crew workflow `wf_000002`, Crosscheck run `run-20261204135610`, on the sample at `.crosscheck/e2e/sample` (baseline `954f8da`), task 1 "Tokenize", reviewer `codex`.
+
+- **Setup:** two folders were added to Crew's `agent.subagent_cwd_allowed_roots`: the app folder and the sample repo. Without them, take 3 (`wf_000001`) was refused at its first step with `WorkflowSpawnRefused`. The original config is backed up, and the owner will revert the setting after submission.
+- **Steps seen, in order:**
+
+  | Step | Outcome |
+  | --- | --- |
+  | next-task | ok |
+  | build (crosscheck-builder) | ok |
+  | gate 1 | exit 0, 7 tests |
+  | review 1 (codex) | NEEDS_CHANGES, one P2 finding at `src/wordfreq.py:17`: `isdecimal()` drops `²` (requirement 1.2) |
+  | fix (crosscheck-builder) | `isdigit()`, plus a superscript test |
+  | gate 2 | exit 0, 8 tests |
+  | review 2 (codex) | PASS, "No findings." |
+  | approve | `approval_unavailable` |
+
+  Final outcome: `needs_human`.
+- **Guard:** it blocked the builder's own `python3 -m unittest` twice, under the rule `deny shell matching "python3 *"`, so the builder never ran the tests itself. The gate ran them.
+- **Cost:** about 5.44 Kiro credits for the conductor chat. The workflow recorded no per-step credits.
+- **Not seen:**
+  - a person answering a Crew approval gate: the workflow's `ctx.approve` was not available, which is why the run is `needs_human`;
+  - a merge.
+- **Not standard:** the conductor passed the script text with its comments and docstrings removed. It reported the code as otherwise identical, which was not checked.
