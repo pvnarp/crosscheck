@@ -494,6 +494,17 @@ of the App Kit surface, so an app must not depend on them. `docs/spikes.md` also
 untested for pausing. Task 15.1 re-checks this in one pass; if an app-facing API is found the build records
 its name here and uses it, otherwise this fallback stands.
 
+Re-check result (task 15.1, App Kit docs installed with KiroCrew.app 0.14.1, read in the dev container):
+no app-facing call resolves a workflow `ctx.approve` gate, so the fallback stands. The nearest API is
+`POST /api/approvals/{id}/{action}` (SDK name `resolveApproval`) in `api-reference.md`, section "Approvals".
+It resolves a pending tool action on a slot the app owns or on a local user session, and it needs
+`permissions.sessionApproval` plus the owner's "Enable and allow chat control" consent. The same section says a
+background approval (cron, autonudge, subagent, task runner) is never resolvable by an app, and that
+`GET /api/approvals` is always empty for an app, so the app has no way to learn an approval id. Whether a
+workflow `ctx.approve` counts as a background approval is not stated, and it was not tested. Using the route
+would also add a manifest permission, which this app does not take. Node 24.22.3 and Python 3.12.16 are in the
+dev container (`docker-compose run --rm -T dev`), so the page's pure functions can be tested with `node` in 15.8.
+
 Fallback: the loop reads the ledger. `next-task` (existing command) folds the run's decision events and
 reports: a `give_to_kiro` or `send_back` decision as the next work item with `queued_findings` (the queued
 findings' text, ids and requirement ids), and an `approve` decision as `done` for that task, after which the

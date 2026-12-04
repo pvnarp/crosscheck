@@ -92,7 +92,7 @@ def next_task(data):
         return {"error": "malformed_spec", "message": str(exc)}
     except tasks_file.UnknownRequirement as exc:
         return {"error": "unknown_requirement", "message": str(exc)}
-    return {
+    out = {
         "branch": branch,
         "repo": found,
         "task": {
@@ -104,6 +104,20 @@ def next_task(data):
             "subtask_ids": [s.id for s in task.subtasks],
         },
     }
+    # IAC-736: a person's decision on the newest run of this task, read from the ledger.
+    events, _ = ledger.read_events(os.path.join(found, ".crosscheck", "ledger.jsonl"))
+    runs = [r for r in ledger.fold(events)["runs"] if r["task_id"] == task.id]
+    newest = runs[-1] if runs else None
+    queued = [f for f in (newest["findings"] if newest else []) if f["queued"]]
+    if newest and newest["decision"] and newest["decision"]["action"] == "approve":
+        return {"outcome": "done", "task_id": task.id, "run_id": newest["run_id"],
+                "branch": branch, "repo": found}
+    if newest and (queued or (newest["decision"] and newest["decision"]["action"] == "send_back")):
+        out["run_id"] = newest["run_id"]
+        out["decision"] = "give_to_kiro" if queued else "send_back"
+        out["queued_findings"] = [{k: f[k] for k in ("id", "text", "severity", "file_line", "requirement_ids")}
+                                  for f in queued]
+    return out
 
 
 def mark_done(data):

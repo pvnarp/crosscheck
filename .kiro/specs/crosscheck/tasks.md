@@ -306,35 +306,43 @@ and say why one looks wrong.
     _Requirements: 11.6, 13.3, 13.4, 14.2, 14.3, 14.4_
 
 - [ ] 15. Run board (IAC-736)
-  - [ ] 15.1 Re-check in `local/reference/app-kit` whether an app can resolve a workflow `ctx.approve` gate.
+  - [x] 15.1 Re-check in `local/reference/app-kit` whether an app can resolve a workflow `ctx.approve` gate.
     Record the answer under "Approval API finding" in `design.md` (name the API, or keep the fallback). Check
     whether `node` exists in the dev container for 15.8.
     _Requirements: 15.13_
-  - [ ] 15.2 Tests first, `tests/test_decision_backend.py`: the cases in the design's Testing section for
+    Done: no app API resolves a workflow `ctx.approve`, so the fallback stands (design.md); node 24 is in the dev container.
+  - [x] 15.2 Tests first, `tests/test_decision_backend.py`: the cases in the design's Testing section for
     `POST /api/decision`. Then extend `crosscheck/backend.py`: one POST route, HMAC over method, target and
     body, 4096 byte cap, validation, state checks from the folded ledger, 409 on a repeat, one
     `ledger.append` of the decision event. GET behaviour stays unchanged.
     _Requirements: 15.9, 15.10, 15.11_
-  - [ ] 15.3 Tests first, `tests/test_decision_fold.py`. Then add `decision` to `KINDS` and `action`,
+    Done: `POST /api/decision` in `backend.py`, tests in `tests/test_decision_backend.py`.
+  - [x] 15.3 Tests first, `tests/test_decision_fold.py`. Then add `decision` to `KINDS` and `action`,
     `finding_id`, `at` to `FIELDS` in `crosscheck/ledger.py`, finding ids and open state in `fold`, and the
     decision rules (approved, back to kiro, queued finding). Old fixtures fold as before.
     _Requirements: 15.11, 15.12_
-  - [ ] 15.4 Make `next-task` in `crosscheck/cli.py` report decisions as in the design's fallback (work item
+    Done: decision kind, finding ids and decision rules in `ledger.py`, tests in `tests/test_decision_fold.py`.
+  - [x] 15.4 Make `next-task` in `crosscheck/cli.py` report decisions as in the design's fallback (work item
     with `queued_findings`, or `done`), with tests. No new subcommand. Skip this subtask if 15.1 found a real
     approval API, and wire that instead.
     _Requirements: 15.13_
-  - [ ] 15.5 Page, part one in `ui/index.mjs`: tokens and styles, header, tiles with `filterRuns`,
+    Done: `next-task` reports `done` or a work item with `queued_findings`; tests in `tests/test_decision_fold.py`.
+  - [x] 15.5 Page, part one in `ui/index.mjs`: tokens and styles, header, tiles with `filterRuns`,
     `tileCounts`, guard banner, empty state, `disclosureLabel`, `Disclosure`.
     _Requirements: 15.1, 15.2, 15.6, 15.7, 15.8, 15.14_
-  - [ ] 15.6 Page, part two: run cards, badge, track, meta row, approval bar with change details and the two
+    Done: written in `ui/index.mjs`; not rendered live yet (15.9).
+  - [x] 15.6 Page, part two: run cards, badge, track, meta row, approval bar with change details and the two
     buttons posting `decisionBody`, error text on refusal.
     _Requirements: 15.3, 15.4, 15.9_
-  - [ ] 15.7 Page, part three: the stopped card's loop SVG, findings by round and "Give this to Kiro as one
+    Done: cards, track, meta, approval bar and the two POST buttons in `ui/index.mjs`.
+  - [x] 15.7 Page, part three: the stopped card's loop SVG, findings by round and "Give this to Kiro as one
     more round" with the disabled "Queued for Kiro, round N+1" state.
     _Requirements: 15.5, 15.9, 15.12_
-  - [ ] 15.8 `tests/test_runboard.py` as in the design's Testing section, and confirm the existing
+    Done: loop SVG, findings by round and the queued state in `ui/index.mjs`.
+  - [x] 15.8 `tests/test_runboard.py` as in the design's Testing section, and confirm the existing
     `tests/test_dashboard.py` still passes unchanged. Never edit an old test to make it pass.
     _Requirements: 15.1, 15.6, 15.8, 15.14_
+    Done: `tests/test_runboard.py` added; `tests/test_dashboard.py` unchanged and passing (889 tests OK).
   - [ ] 15.9 README line (the board, the decision route, the limit that a decision is acted on at the next
     loop turn). Then, with Claude Code and the owner, a live check in Crew on the sample run: open the page,
     use each tile, approve one card and send one back, see the ledger event, and take screenshots into
