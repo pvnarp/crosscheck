@@ -218,7 +218,7 @@ class FakeCtx:
 class Scenario:
     def __init__(self, **kw):
         self.args = {"repo": "/r/sub", "spec": ".kiro/specs/crosscheck",
-                     "check_command": "python3 -m unittest"}
+                     "check_command": "python3 -m unittest", "app_dir": "/app"}
         self.args.update(kw.pop("args", {}))
         self.next_task = kw.pop("next_task", NEXT_TASK)
         self.gates = kw.pop("gates", [GATE_OK])

@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Crosscheck is a Kiro Crew app (Crew 0.13.1) that runs a repo's Kiro spec one task at a time. For the next
+Crosscheck is a Kiro Crew app (Crew 0.14.0) that runs a repo's Kiro spec one task at a time. For the next
 open task in `tasks.md`, a Kiro worker builds it on a task branch, a script runs the repo's check command,
 and a worker on another lab's harness (Codex or Claude Code) reviews the diff against the task, read only.
 The review ends with a verdict. If the verdict asks for changes, Kiro fixes them once and the gate step and
@@ -184,11 +184,15 @@ commit, leak sign-ins or write outside the repo, even though Crew ignores a repo
    scan file content (`content`, `file_text`, `new_str`, `old_str` or patch bodies), so a worker can write
    tests and docs that mention these paths.
 3. THE guard SHALL deny, with exit code 2 and a reason, a file write whose resolved path is outside
-   `/work/crosscheck`, including paths that escape through `..` or a symlink.
+   the repo root (the repo the guard script lives in by default, `--root` overrides) or an extra root given
+   with `--also-root`, including paths that escape through `..` or a symlink. Each extra root SHALL be an
+   absolute, existing directory, else THE guard SHALL exit 2.
 4. THE guard SHALL exit 0 for every other tool call.
 5. IF the guard cannot parse its input or hits an internal error, THEN THE guard SHALL exit 2 (fail closed).
-6. THE Crosscheck app SHALL attach the guard as a `preToolUse` hook on each of its agents, and SHALL provide
-   an installer that adds the guard as a Hooks-page entry in `~/.kiro/crew/hooks.json`.
+6. THE Crosscheck app SHALL attach the guard as a `preToolUse` hook on each of its agents. The command SHALL run
+   the installed copy through `{APP_ROOT}` and name the owner's explicit roots with `--root` and
+   `--also-root`. THE app MAY also provide an installer that adds the guard as a Hooks-page entry in
+   `~/.kiro/crew/hooks.json`, which the owner's setup does not use (owner decision, IAC-720 round 3).
 7. THE Crosscheck app SHALL record, in `docs/spikes.md`, whether the guard fires for Kiro, Codex and Claude
    Code workers (spike S3), and the writeup SHALL state the result as found.
 
@@ -210,6 +214,15 @@ commit, leak sign-ins or write outside the repo, even though Crew ignores a repo
    Claude Code supplies, because the Crew docs read for this spec give no per-step credit figure.
 6. WHEN a ledger line cannot be parsed, THE Crosscheck app SHALL skip it, count it, and keep reading.
 7. THE Crosscheck app SHALL NOT store chat transcripts, tokens or sign-in data in the ledger.
+8. (IAC-733) THE Crosscheck app SHALL record for a gate step the diff numbers computed from the diff it
+   reviews: `diff_files`, `lines_added` and `lines_removed` (lines that start with `+` or `-` inside a hunk,
+   not the file headers). `run_started` MAY carry a `label`, and `run_finished` MAY carry run-level `credits`.
+9. (IAC-733) WHEN a worker reports that the guard denied a tool call, THE Crosscheck app SHALL append one
+   ledger line of kind `guard` with `step`, `decision` (`allowed` or `blocked`), `rule` and `command`, the
+   command truncated and redacted like other text. The guard script is not changed. Guard events are only as
+   complete as the workers' reports.
+10. (IAC-733) A ledger written before these fields existed SHALL still fold and render: a missing field
+    reads as "not recorded", never as an error or as zero.
 
 ### Requirement 10: Dashboard page
 
@@ -227,6 +240,31 @@ opening the files.
 4. THE Crosscheck app SHALL serve the page data from a read-only backend that verifies each request with
    `verify_proxy_request` and declares only the permissions it uses.
 5. IF the ledger file is missing or empty, THEN THE Crosscheck app SHALL show an empty state, not an error.
+6. (IAC-733) THE Crosscheck page SHALL show one card per run, newest first, headed by the run's label (the
+   `label` field when present, else the run id) and showing a chip with the run's state as text and the
+   run's total Kiro credits. The chip is green for `approved` and `passed`, amber for `needs_human` and red
+   for `failed`. A run with no `run_finished` line is "awaiting approval" when its last review verdict is
+   `PASS`, else "in progress", both in a neutral chip. Other outcomes (`rejected`, `no_open_task`,
+   `wrong_branch`) use the neutral chip with the outcome as text. This replaces the task list and task view
+   of criteria 10.1 and 10.2 and keeps every field they showed.
+7. (IAC-733) WHEN the owner activates a card header (a button with `aria-expanded`), THE page SHALL expand a
+   timeline of its steps: builder, gate with the test counts, the reviewer's verdict, the fix round, and the
+   final outcome with the approval decision. Each step shows its Kiro credits when known, else "credits not
+   recorded". The total is the sum of the known step credits plus any run-level credits, and "credits not
+   recorded" when there are none.
+8. (IAC-733) THE page SHALL show each review round's findings text verbatim in a preformatted block, as React
+   text and never as HTML, so a `NEEDS_CHANGES` verdict explains itself.
+9. (IAC-733) THE gate test counts SHALL be read from the gate step's `output_tail` ("Ran N tests" and `OK` or
+   `FAILED (failures=, errors=)`); when absent the page shows the exit code only. THE page SHALL show the
+   latest gate's diff numbers (files changed, lines added and removed) per run, or "not recorded".
+10. (IAC-733) THE page SHALL list the run's guard events, `blocked` in red and `allowed` in neutral, or "none
+    recorded". Each chip carries its state as text, so colour is never the only signal.
+11. (IAC-733) THE page SHALL show a "Crosscheck for Kiro Crew" header with one purple accent colour defined
+    once per colour scheme as a CSS variable, no logo image and no copied artwork, SHALL be readable in light
+    and dark through `prefers-color-scheme` with text contrast of at least 4.5:1, and SHALL add no dependency
+    and no build step.
+12. (IAC-733) THE backend SHALL stay read only. Every derived field (state, tone, label, run credits, diff,
+    guard events, test counts) SHALL come from `crosscheck/ledger.py` `fold`.
 
 ### Requirement 11: Run the loop as a Crew workflow, with a conductor fallback
 
@@ -275,9 +313,14 @@ copying files.
 2. WHEN the app is installed and trusted, THE Crosscheck app SHALL register its three agents and its page.
 3. THE README SHALL list the install, trust, enable and guard-install commands in order, and name that the
    backend is third-party code that needs trust.
-4. THE README SHALL state that this version supports only the repo mounted at `/work/crosscheck` in the crew
-   container, because the guard and stop hook commands use that path. IF the app is installed from its git
-   URL at another path, THEN the hooks cannot start and the guard fails closed (denies every tool call).
+4. THE README SHALL state that the root defaults to the repo the scripts live in, so the app runs from a
+   Mac checkout and from `/work/crosscheck` in the dev container, and that `--root` and `--also-root`
+   change what the guard allows. Agent hook commands run the installed copy through `{APP_ROOT}` with the
+   owner's explicit roots, so they do not depend on the session cwd, and the reviewer's stop hook keeps its
+   retry counts under `{APP_DATA}`. The workflow SHALL require `app_dir` and end `needs_human` with reason
+   `app_dir_required` without it. THE README SHALL state the accepted limits: a single quote in the install
+   path breaks the hook quoting, the Claude Code and Codex harnesses do not run spec `preToolUse` hooks, and a
+   spec hook that crashes or times out only warns in Crew, so the call goes through.
 
 ### Requirement 14: Sample spec, README and writeup
 
@@ -293,3 +336,96 @@ loop and judge the claims.
 3. THE writeup SHALL state that nothing merges without approval, that Crosscheck does not commit, and what
    was not tested.
 4. THE README and writeup SHALL contain no em dash, en dash, token, key or credential.
+
+### Requirement 15: Run board with working decision buttons (IAC-736)
+
+**User story:** As the person who approves each task, I want the page to show every run as a card with its
+steps and findings, and I want its buttons to record my decision for real, so that the loop acts on what I
+chose and nothing ships unapproved.
+
+#### Acceptance criteria
+
+1. THE page SHALL show a header (purple left rule, "Crosscheck" with "for Kiro Crew", and the subline
+   "Kiro builds. Your tests gate it. A second model checks the diff. Nothing ships until you approve.") and a
+   tile grid: "all runs", "needs your approval", "sent back to a human", each a button with `aria-pressed`,
+   and a non-button tile "Kiro credits per run, avg". Exactly one button tile SHALL be pressed (default "all
+   runs"). Clicking a tile SHALL filter the cards to that group; "all runs" shows every card.
+2. WHEN the ledger holds a guard event, THE page SHALL show a red guard banner for the newest one: "Guard held.
+   Kiro tried `COMMAND`, and guard.py blocked it at HH:MM:SS before it ran." WHEN it holds none, THE page SHALL
+   show no banner.
+3. THE page SHALL draw run cards newest first. Each card SHALL show the name ("Take N" from the run label,
+   else the run id), a dim subtitle (task title and mode), a badge (Reviewing, Ready for approval, Needs a
+   human, Approved, Back to Kiro), one sentence of verdict, a four-step track Build, Gate, Review, Approval
+   (Outcome instead of Approval when the run stopped) whose cells have a coloured left bar (green ok, amber
+   warn, purple running with a pulsing dot), a heading, a value and a note, and a meta row: branch, credits,
+   check command, requirements, and "N files +A -D" only when the ledger has diff numbers. The pulse SHALL
+   stop under `prefers-reduced-motion`.
+4. A card waiting for approval SHALL have a green border, a details element "See the change before you
+   approve" listing files with +/- counts when the ledger has them, and an actions bar reading "You're the
+   last step. Approving marks the task done." with buttons "Send back to Kiro" and "Approve".
+5. A stopped card SHALL have a details element, open by default, titled "How the loop ran, and N Codex
+   findings verbatim", holding an SVG of the run's real steps (Build, Gate, Codex, Fix + Gate, Codex, Stopped,
+   with a dashed amber arrow back labelled "N findings sent back to Kiro") and the findings grouped by round,
+   each with severity, fixed or open, verbatim text, file:line and requirement ids. Each open finding SHALL
+   have the button "Give this to Kiro as one more round".
+6. Every details summary SHALL read "Show" when closed and "Hide" when open.
+7. WHEN the ledger has no runs, THE page SHALL show "No runs yet", one sentence of explanation and the start
+   command in a `pre` block.
+8. THE page SHALL use the dark tokens of mock v3 (bg #111216, panel #181a20, panel2 #1f222a, line #2a2d36, ink
+   #e9e9ee, dim #9a9caa, mute #6d7080, purple #a78bfa, green #4ade80, amber #f5a524, red #f87171), keep the
+   light theme readable through the Crew theme, use Crew's fonts with a monospace fallback, load no web font,
+   image or remote asset, add no dependency beyond the host's React, and show the track two by two at phone
+   width.
+9. WHEN a button is pressed, THE page SHALL send `POST /api/decision` through the Crew proxy with JSON
+   `{run_id, action, finding_id}` where `action` is `approve`, `send_back` or `give_to_kiro` and `finding_id`
+   is present only for `give_to_kiro`, then reload the ledger and show any error text from a refused call.
+10. THE backend SHALL accept one POST route, `/api/decision`, verified with the same HMAC verifier as GET
+    over method, target and body. It SHALL answer 4xx for any other method or route, a bad signature, a body
+    over the cap (4096 bytes), invalid JSON, an unknown field, an unknown action or an unknown run (404),
+    and 409 for a state that does not allow the action.
+11. `approve` and `send_back` SHALL be allowed only for a run waiting for approval. `give_to_kiro` SHALL be
+    allowed only for an open finding of a stopped run. A second decision on the same run (or the same finding)
+    SHALL return 409 and write nothing. An allowed decision SHALL append exactly one ledger event
+    `{"kind": "decision", run_id, action, finding_id?, at}` through the existing locked append.
+12. `ledger.fold` SHALL apply decision events: `approve` gives the run state Approved with the approval step
+    green "Approved, by you"; `send_back` gives "Back to Kiro", amber; `give_to_kiro` marks that finding
+    "queued for Kiro" and the button becomes a disabled "Queued for Kiro, round N+1". A ledger with no
+    decision event SHALL fold exactly as before.
+13. THE loop SHALL honour decisions. IF Kiro Crew gives an app a way to resolve the workflow's `ctx.approve`
+    gate, THE app SHALL use it. OTHERWISE `next-task` SHALL report a run with a `give_to_kiro` or `send_back`
+    decision as the next work item with the queued findings attached, and a run with an `approve` decision as
+    done. No new CLI subcommand, and no change to Kiro permissions, `guard.py` or `stop_hook.py`. The page
+    SHALL NOT merge a branch.
+14. THE tile filter and the Show/Hide label SHALL be pure functions exported from `ui/index.mjs` and unit
+    tested. Existing ledger fixtures SHALL still render.
+15. THE README SHALL name the board, the decision route and the limit that a decision is recorded in the
+    ledger and acted on by the next loop turn.
+
+### Requirement 16: Run board polish (IAC-738)
+
+**User story:** As the person who approves each task, I want the run board to say what the ledger says, in
+plain wording and with readable paths, so that no card contradicts its own review.
+
+#### Acceptance criteria
+
+1. WHEN a run's outcome is `needs_human` with the single reason `approval_unavailable` and its last review
+   is PASS, THE fold SHALL give it the state "awaiting approval", and THE page SHALL show it as "Ready for
+   approval" with "Send back to Kiro" and "Approve", like any other run waiting for approval. A decision on it
+   SHALL change its state as for any run waiting for approval. A run that stopped with a failed review
+   SHALL keep the "Needs a human" wording. The card's sentence SHALL follow the outcome reason. Nothing is
+   written to a ledger to do this.
+2. THE page SHALL show each finding's file path relative to the repo the run worked on, in the finding's
+   header line and in the displayed finding text, by removing the run's repo root prefix when it is present.
+   THE ledger text SHALL stay verbatim. THE backend SHALL add `repo_root` to each run for display, taken from
+   the folder that holds the ledger's `.crosscheck` folder, and writes nothing.
+3. THE loop picture SHALL draw the dashed "N findings sent back to Kiro" arc for every run whose earlier
+   review rounds had findings, counted from the review rounds in the data, with the right singular or plural.
+4. WHEN a run stopped and no `give_to_kiro` decision queued a finding, THE page SHALL say the finding was not
+   sent because the run stopped at round N (the last review round). "Queued for Kiro, round N+1" SHALL show
+   only for a finding that a `give_to_kiro` decision queued.
+5. THE page SHALL use the singular for a count of one in every count label. Rounds SHALL be numbered from 1
+   for every run, with a fix round following the round of the review before it, and a step title SHALL not
+   repeat the word "round". "credits not recorded" SHALL show once per run, in its meta row. WHEN no run has
+   credits, THE credits tile SHALL read "Kiro credits: not recorded" with no number.
+6. THE "needs your approval" count SHALL equal the number of cards shown as Ready for approval, and SHALL be
+   computed from the folded ledger on every load.

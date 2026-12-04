@@ -5,10 +5,12 @@ Exit 0 means the command ran; the result may carry an outcome or a named error
 prints {"error": "<code>"}.
 """
 import json
+import math
 import os
 import sys
 
 from crosscheck import gate_step
+from crosscheck import ledger
 from crosscheck import repo as repo_mod
 from crosscheck import review
 from crosscheck import tasks_file
@@ -36,6 +38,11 @@ def _field(data, name, kind, default=None, required=True):
         ok = isinstance(value, str) and value != ""
     elif kind == "num":
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+    elif kind == "int":
+        ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    elif kind == "credits":
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value) and value >= 0)
     else:
         ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
     if not ok:
@@ -85,7 +92,7 @@ def next_task(data):
         return {"error": "malformed_spec", "message": str(exc)}
     except tasks_file.UnknownRequirement as exc:
         return {"error": "unknown_requirement", "message": str(exc)}
-    return {
+    out = {
         "branch": branch,
         "repo": found,
         "task": {
@@ -97,6 +104,20 @@ def next_task(data):
             "subtask_ids": [s.id for s in task.subtasks],
         },
     }
+    # IAC-736: a person's decision on the newest run of this task, read from the ledger.
+    events, _ = ledger.read_events(os.path.join(found, ".crosscheck", "ledger.jsonl"))
+    runs = [r for r in ledger.fold(events)["runs"] if r["task_id"] == task.id]
+    newest = runs[-1] if runs else None
+    queued = [f for f in (newest["findings"] if newest else []) if f["queued"]]
+    if newest and newest["decision"] and newest["decision"]["action"] == "approve":
+        return {"outcome": "done", "task_id": task.id, "run_id": newest["run_id"],
+                "branch": branch, "repo": found}
+    if newest and (queued or (newest["decision"] and newest["decision"]["action"] == "send_back")):
+        out["run_id"] = newest["run_id"]
+        out["decision"] = "give_to_kiro" if queued else "send_back"
+        out["queued_findings"] = [{k: f[k] for k in ("id", "text", "severity", "file_line", "requirement_ids")}
+                                  for f in queued]
+    return out
 
 
 def mark_done(data):
@@ -198,9 +219,48 @@ def parse_verdict(data):
     return {"verdict": verdict, "findings": findings}
 
 
+def _ledger_path(data):
+    return os.path.join(_repo_for(data), ".crosscheck", "ledger.jsonl")
+
+
+def ledger_append(data):
+    row = {k: v for k, v in data.items() if k != "repo"}
+    try:
+        path = _ledger_path(data)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    try:
+        ledger.append(path, row)
+    except ValueError:
+        raise CliError("bad_input")
+    except OSError:
+        raise CliError("write_failed")
+    return {"ok": True}
+
+
+def ledger_credits(data):
+    run_id = _field(data, "run_id", "str")
+    task_id = _field(data, "task_id", "str")
+    step = _field(data, "step", "str")
+    rnd = _field(data, "round", "int")
+    credits = _field(data, "credits", "credits")
+    try:
+        path = _ledger_path(data)
+    except RepoNotFound:
+        return dict(_REPO_NOT_FOUND)
+    try:
+        ledger.set_credits(path, run_id, task_id, step, rnd, credits)
+    except ValueError:
+        raise CliError("bad_input")
+    except OSError:
+        raise CliError("write_failed")
+    return {"ok": True}
+
+
 COMMANDS = {"next-task": next_task, "mark-done": mark_done, "gate": gate,
             "fingerprint": fingerprint, "review-prompt": review_prompt,
-            "parse-verdict": parse_verdict}
+            "parse-verdict": parse_verdict, "ledger-append": ledger_append,
+            "ledger-credits": ledger_credits}
 
 
 def main(argv=None, stdin=None, stdout=None):

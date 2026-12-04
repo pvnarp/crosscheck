@@ -7,18 +7,18 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
 
 1. **Kiro builds.** Kiro writes all spec text, steering, hooks and agents, and builds every spec task,
    driven from a Crew dashboard chat in Conductor mode. Claude Code wrote the bootstrap (container,
-   gate, git hooks). Since 2026-11-30 (owner decision), Kiro CLI runs git and the whole pull request
-   flow (branch, commit, push, `gh pr create`, the Codex review run, merge) and writes review fixes,
-   gate fixes and small follow-ups. Claude Code and Codex review only. Claude Code never edits
+   gate, git hooks) and writes review fixes, gate fixes and small follow-ups. Claude Code never edits
    `.kiro/specs`.
 2. **`.kiro/` is always committed.** Never ignore `.kiro` or any folder under it. Crew does not run a
    repo's `.kiro/hooks`, so the guard ships as a Crew hook (see `docs/plan.md`).
-3. **Runs in containers.** The Crew gateway and its workers run in the `crew` service. Workers run
-   tests there with `python3 -m unittest` from `/work/crosscheck`. From the Mac, repo commands such as
-   tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins.
+3. **Runs in containers.** Kiro Crew runs as the native macOS app, so there is no Crew container
+   (IAC-726). Workers run tests with `python3 -m unittest` from the repo root. From the Mac, repo commands
+   such as tests run in the `dev` service (`docker compose run --rm dev <command>`), which has no sign-ins
+   and carries the image build (`docker compose build dev`).
    Only git and the gate run on the Mac, and nothing is installed there. No container mounts the
-   Docker socket. Pin exact versions. The repo is mounted at `/work/crosscheck`.
-4. **Gate every landing on main.** Workers edit files on a task branch; Kiro CLI commits them, then
+   Docker socket. Pin exact versions. In the containers the repo is mounted at `/work/crosscheck`. The
+   scripts find their root from where they live, so a Mac checkout works too (IAC-720).
+4. **Gate every landing on main.** Workers edit files on a task branch; Claude Code commits them, then
    runs `bash local-ci/gate.sh` on the Mac on that clean committed head and acts on its exit code.
    The gate's own tests are `bash local-ci/gate.test.sh`. Wire the app's tests into
    `local-ci/app-test.sh` in the same change that adds the first app code.
@@ -27,8 +27,8 @@ every merge. Owner: Pavan Aripakula (pvnarp). The build plan is `docs/plan.md`; 
    Aripakula with `36963345+pvnarp@users.noreply.github.com`, with no Co-authored-by or tool trailers
    (`.githooks/commit-msg` refuses them). Subjects are imperative, about 50 characters, and end with
    the Linear id in parentheses. Agents in the container never commit or push.
-6. **Secrets.** Kiro, Claude Code and Codex sign in with the owner's own accounts, inside the
-   container, and their sign-ins live only in the `crew-home` volume: never in the repo, a log, a
+6. **Secrets.** Kiro, Claude Code and Codex sign in with the owner's own accounts, and their sign-ins live only in the
+   native apps' own home folders: never in the repo, a log, a
    prompt or a commit. No API keys. Run `git config core.hooksPath .githooks` once per clone so the
    pre-commit secret scan runs.
 7. **Tests.** Every non-trivial change has tests. Never edit or delete a test to make it pass; stop

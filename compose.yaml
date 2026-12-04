@@ -1,29 +1,18 @@
-# Two services on one image.
-#   crew: the long-lived Crew gateway, where Kiro, Claude Code and Codex sign in.
-#     docker compose up -d crew   (the dashboard listens on 127.0.0.1:5476 only)
-#   dev: a throwaway shell for repo commands such as tests. It has no home volume, so it can
-#     never read a sign-in. docker compose run --rm dev python3 -m unittest
-# The repo is mounted at /work/crosscheck in both. Sign-ins live only in the crew-home volume,
-# never in the repo (AGENTS.md rule 6). No service mounts the Docker socket.
+# One service: a throwaway shell for repo commands such as tests.
+#   dev: it has no home volume, so it can never read a sign-in. It carries the image build, so
+#     docker compose build dev builds crosscheck-crew:0.14.0-1, the image local-ci/gate.sh uses.
+#     docker compose run --rm dev python3 -m unittest
+# Kiro Crew runs as the native macOS app. The Docker Crew service (crew) was retired in IAC-726.
+# The repo is mounted at /work/crosscheck. That path is the container's choice only: the scripts
+# find their root from where they live, so on the Mac they run from the checkout itself.
+# No service mounts the Docker socket.
 name: crosscheck
 
 services:
-  crew:
+  dev:
     build:
       context: container
-    image: crosscheck-crew:0.13.1-1
-    container_name: crosscheck-crew
-    ports:
-      - "127.0.0.1:5476:5476"
-    security_opt:
-      - seccomp=./container/kirocrew-seccomp.json
-    volumes:
-      - crew-home:/home/kirocrew
-      - .:/work/crosscheck
-    restart: "no"
-
-  dev:
-    image: crosscheck-crew:0.13.1-1
+    image: crosscheck-crew:0.14.0-1
     entrypoint: ["/usr/bin/env"]
     working_dir: /work/crosscheck
     environment:
@@ -31,6 +20,3 @@ services:
     volumes:
       - .:/work/crosscheck
     profiles: ["dev"]
-
-volumes:
-  crew-home:

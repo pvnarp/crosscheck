@@ -2,6 +2,29 @@
 import os
 
 
+def default_root():
+    """The repo this package lives in: the parent of the crosscheck/ folder, symlinks resolved (IAC-720)."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def extra_roots(values):
+    """Real paths of extra allowed repo roots. Each must be an absolute, existing directory, else ValueError.
+
+    The filesystem root is refused: it would allow every path.
+    """
+    out = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip() or not os.path.isabs(value):
+            raise ValueError("--also-root %r must be an absolute path" % (value,))
+        if not os.path.isdir(value):
+            raise ValueError("--also-root %s is not an existing directory" % value)
+        real = os.path.realpath(value)
+        if real == os.path.dirname(real):
+            raise ValueError("--also-root %s is the filesystem root, which would allow every path" % value)
+        out.append(real)
+    return out
+
+
 def find_repo(path, root):
     """Return the nearest ancestor of path that holds a .git, else root."""
     if not path or not isinstance(path, str):

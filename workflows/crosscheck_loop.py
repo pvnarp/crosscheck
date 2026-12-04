@@ -52,6 +52,27 @@ def to_json(value):
     return "".join(out)
 
 
+def diff_stats(diff):
+    """(files, lines added, lines removed) from diff text. The header lines of each file, up to its
+    first @@ line, are not counted, so a removed line that starts with two dashes still counts."""
+    files = 0
+    added = 0
+    removed = 0
+    in_header = False
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            files = files + 1
+            in_header = True
+        elif in_header:
+            if line.startswith("@@"):
+                in_header = False
+        elif line.startswith("+"):
+            added = added + 1
+        elif line.startswith("-"):
+            removed = removed + 1
+    return files, added, removed
+
+
 def end(outcome, reason):
     return RuntimeError(outcome + "|" + str(reason))
 
@@ -65,6 +86,9 @@ async def raw_cmd(st, name, data):
               "python3 -m crosscheck.cli " + name + "\n"
               "Give it this JSON object on standard input, exactly as given:\n"
               + to_json(body) + "\n")
+    # IAC-720: the app directory is not a fixed path. The workflow requires an app_dir argument and runs
+    # every command step with it as cwd, because Crew 0.14.1 does not pin a step with no cwd to Crosscheck.
+    res = None
     try:
         res = await st["ctx"].agent(prompt, label="cmd " + name, phase="overhead",
                                     schema={"type": "object"}, agent=st["command_agent"],
@@ -123,6 +147,10 @@ async def agent_call(st, prompt, label, backend, agent_name):
 async def work_step(st, step, prompt, label):
     st["ctx"].phase(label)
     status, text = await agent_call(st, prompt, label, "kiro", st["builder_agent"])
+    # Guard denials are recorded from any reply that came back, before the step's own event, so a
+    # failed step or a failed step write does not lose them.
+    if text is not None:
+        await guard_events(st, step, text)
     if status != "ok":
         reason = "budget_exceeded" if status == "budget" else "step_failed"
         await step_event(st, step, "kiro", "failed", reason)
@@ -131,12 +159,55 @@ async def work_step(st, step, prompt, label):
     return text
 
 
+GUARD_MARK = "GUARD DENIED:"
+MAX_GUARD_EVENTS = 20
+GUARD_RULE_LIMIT = 200
+GUARD_COMMAND_LIMIT = 300
+
+
+async def guard_events(st, step, text):
+    """When a worker reports guard denials, append one guard event per reported line.
+
+    A worker reports one as a line "GUARD DENIED: <rule> | <command>", with the mark at the start of
+    the line. A line that still has the template placeholders is ignored. At most MAX_GUARD_EVENTS
+    are written per step and the rest are counted in one log line. Rule and command are cut before
+    the write, and a failed write is logged and never ends the run. The ledger only holds what
+    workers report, so it can miss a denial they did not mention."""
+    written = 0
+    extra = 0
+    for line in str(text).splitlines():
+        line = line.strip()
+        if not line.startswith(GUARD_MARK):
+            continue
+        if line.find("<rule>") >= 0 or line.find("<the command>") >= 0:
+            continue
+        if written >= MAX_GUARD_EVENTS:
+            extra = extra + 1
+            continue
+        parts = line[len(GUARD_MARK):].split("|", 1)
+        rule = parts[0].strip()[:GUARD_RULE_LIMIT]
+        command = parts[1].strip()[:GUARD_COMMAND_LIMIT] if len(parts) == 2 else ""
+        written = written + 1
+        try:
+            await event(st, "guard", {"step": step, "round": st["round"], "decision": "blocked",
+                                      "rule": rule or None, "command": command or None})
+        except Exception:
+            st["ctx"].log("guard event for step " + step + " was not written")
+    if extra > 0:
+        st["ctx"].log("guard events for step " + step + ": " + str(extra) + " more not recorded "
+                      "(limit " + str(MAX_GUARD_EVENTS) + ")")
+
+
+GUARD_NOTE = ("If the guard denies one of your tool calls, say so in your reply on its own line: "
+              "GUARD DENIED: <rule> | <the command>. Do not work around the guard.\n\n")
+
+
 def build_prompt(task):
     return ("Build this spec task in the repo you are working in. Follow the repo's steering and "
             "AGENTS.md. Write the tests first, see them fail, then write the code until they pass. "
             "Do not run git commit, push, reset or switch branches. Do not tick the task in tasks.md: "
-            "Crosscheck ticks it after a person approves.\n\n"
-            "=== TASK ===\n" + task["text"] + "\n\n"
+            "Crosscheck ticks it after a person approves.\n" + GUARD_NOTE
+            + "=== TASK ===\n" + task["text"] + "\n\n"
             "=== CITED REQUIREMENTS ===\n" + task["requirement_text"] + "\n")
 
 
@@ -148,8 +219,8 @@ def fix_prompt(task, gate, findings):
         why = "The reviewer asked for changes. Its findings:\n" + findings
     return ("This is the one fix round for this task. Write a failing test first that shows the "
             "problem, then change the code until it passes. Do not run git commit, push, reset or "
-            "switch branches. Do not tick the spec.\n\n"
-            "=== TASK ===\n" + task["text"] + "\n\n"
+            "switch branches. Do not tick the spec.\n" + GUARD_NOTE
+            + "=== TASK ===\n" + task["text"] + "\n\n"
             "=== WHAT TO FIX ===\n" + why + "\n")
 
 
@@ -236,9 +307,14 @@ async def loop(st):
         gstatus = "ok" if gate["status"] == "passed" else "failed"
         if gate["status"] == "error":
             gstatus = "error"
-        await step_event(st, "gate", "script", gstatus, gate.get("reason"),
-                         {"check_command": check_command, "exit_code": gate.get("exit_code"),
-                          "output_tail": gate.get("output_tail", "")})
+        gate_extra = {"check_command": check_command, "exit_code": gate.get("exit_code"),
+                      "output_tail": gate.get("output_tail", "")}
+        if isinstance(gate.get("diff"), str) and gate["status"] != "error":
+            stats = diff_stats(gate["diff"])
+            gate_extra["diff_files"] = stats[0]
+            gate_extra["lines_added"] = stats[1]
+            gate_extra["lines_removed"] = stats[2]
+        await step_event(st, "gate", "script", gstatus, gate.get("reason"), gate_extra)
         if gate["status"] == "error":
             raise end("failed", "gate_error")
         verdict = None
@@ -280,12 +356,18 @@ async def workflow(ctx):
         reviewer = "codex"
     if reviewer != "codex" and reviewer != "claude":
         return {"outcome": "failed", "reason": "bad_reviewer", "run_id": run_id, "task_id": None}
+    app_dir = a.get("app_dir", "")
+    if not isinstance(app_dir, str) or app_dir.strip() == "":
+        # Crew 0.14.1 does not pin a command step to Crosscheck when no cwd is given, so the conductor
+        # must pass app_dir. End before any command runs.
+        return {"outcome": "needs_human", "reason": "app_dir_required", "run_id": run_id,
+                "task_id": None}
     st = {"ctx": ctx, "run_id": run_id, "task_id": None, "task": None, "ready": False,
           "repo": a.get("repo", ""), "round": 0, "reviewer": reviewer,
           "builder_agent": a.get("builder_agent", "kirocrew"),
           "command_agent": a.get("command_agent", "kirocrew"),
           "reviewer_agent": a.get("reviewer_agent", "default"),
-          "app_dir": a.get("app_dir", "/work/crosscheck")}
+          "app_dir": app_dir}
     try:
         out = await loop(st)
     except RuntimeError as exc:

@@ -1,9 +1,39 @@
 """Guard: a PreToolUse hook that denies git writes, sign-in reads and writes outside the repo.
 
+The repo root is `--root DIR`, default the repo this script lives in. `--also-root DIR` (repeatable) adds
+more allowed repo roots, so one hook can guard sibling repos. Each must be an absolute, existing directory,
+else the guard fails closed.
 Exit 0 allows. Exit 2 denies, with a one-line reason on stderr. Any error exits 2.
+The event cwd is the base for relative tool paths. Nothing replaces it and no session is exempt: the owner
+dropped the global hook and the session map (IAC-720, round 3), and the guard runs as a per-agent hook.
+On a case-insensitive filesystem, sign-in paths and the roots compare after NFD, casefold, NFD (so long s,
+the Kelvin sign and NFC against NFD spellings meet). On any filesystem, a path that exists is also compared
+with each existing sign-in path by os.path.samefile, which catches hard links and any alias the filesystem
+merges. For a path with a glob, the literal ancestors (every component before the first glob character) get
+the same check, so `cache/*` through a symlink to a sign-in folder is denied.
+Every path operand with a glob character is also expanded, component by component with os.scandir and
+fnmatch, from the original operand and a literal base (a glob character in the cwd is not a pattern, `..`
+goes through the real folder a wildcard matched, a dot name matches only a dot pattern, ** is not
+recursive). Each match gets the same checks, so `ca*/fake.json`, `ca*/../kiro-cli/x` and `cached-*` are
+denied when they reach a sign-in file. More than 1000 matches, more than 20000 directory entries listed or
+more than 2 seconds of expansion is denied (Crew's default spec hook timeout is 30 seconds, and a call goes
+through when a spec hook times out). One budget covers the whole guard call, every operand, segment and nested
+shell together. Expansion runs only in a second pass, after every other check (git writes, sign-in literals,
+writes outside the repo) has passed, so a trailing `git push` is denied without any expansion. A pattern that
+cannot be expanded keeps the earlier decision.
+Accepted cost (IAC-720 round 6): fnmatch does not model POSIX bracket syntax, so an operand holding a
+character class `[[:alpha:]]`, an equivalence class `[[=a=]]` or a collating symbol `[[.x.]]` is denied, fail
+closed. That also denies benign uses such as `cat docs/[[:upper:]]*.md`.
+Accepted limit (owner decision, IAC-720 P3): the agent hook paths in the agent specs are single quoted, so an
+install path that itself holds a single quote can break out of the quotes. Crew computes {APP_ROOT} and
+{APP_DATA} from the app name (~/.kiro/crew/apps/crosscheck), so an agent cannot choose that path.
 The shell checks are pattern based. A command built at run time can evade them.
-Crew passes a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`), not the
-tool's own name. A title with spaces is judged by its first word. A shell tool call (including `Terminal`)
+Crew hands a stored hook a display title as the tool name (`Terminal`, `Replace in File`, `Creating s2.txt`),
+while a per-agent hook sees the kiro-cli tool name (see docs/decisions.md). A title with spaces is judged by
+its first word. A call whose input holds a non-empty string
+`command` is analysed as a shell call whatever its tool name or title (IAC-724: Crew hands a spec hook a
+KAS working-directory permission check named as a read, with the shell input). A shell tool call
+(including `Terminal`)
 with no command to read is denied. A title or tool name that writes files counts as a write tool, even when
 it also holds a read word (`get_and_save` is a write). A tool the guard does not recognize, and that is not
 a read, shell or write tool, is checked as a write when its input carries a path key. Reads of paths inside
@@ -22,6 +52,8 @@ import re
 import shlex
 import subprocess
 import sys
+import time
+import unicodedata
 
 if __package__ in (None, ""):
     sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -54,6 +86,13 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SAFE_REDIRECT_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
 CLUSTER_RE = re.compile(r"^-[A-Za-z]+$")
 GLOB_CHARS = "*?["
+POSIX_CLASS_RE = re.compile(r"\[[!^]?\]?[^\]]*\[[:=.]")
+MAX_GLOB_MATCHES = 1000
+# Expansion budgets. Crew's default spec hook timeout is 30 seconds (HOOK_TIMEOUT_DEFAULT in kiro_crew
+# hooks.py, max 300) and the agent files set none. Past either budget the guard denies, well before the
+# timeout, because Crew lets a call through when a spec hook times out.
+MAX_GLOB_ENTRIES = 20000
+GLOB_SECONDS = 2.0
 # Short options whose value may be attached (git log -Sfoo): letters after them are the value, not flags.
 VALUE_SHORT = "SGLOe"
 ALT_REPO_OPTS = ("--git-dir", "--work-tree")
@@ -71,13 +110,66 @@ class _Malformed(Exception):
     pass
 
 
+def fold_text(text):
+    """Fold a path for a case-insensitive, normalization-insensitive filesystem (APFS on a Mac).
+
+    NFD, then casefold, then NFD again, so long s (U+017F), the Kelvin sign (U+212A) and NFC against NFD
+    spellings all meet. Used only when the filesystem probe says case-insensitive.
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
+def _case_insensitive_fs(path):
+    """True if the filesystem holding path ignores letter case (the Mac default volume).
+
+    Probes the nearest existing parent: the same name with its case swapped must be the same file.
+    Falls back to the platform default (darwin and win32 are case insensitive) when no name on the way
+    up has a letter to swap. Never creates or opens a file.
+    """
+    probe = os.path.realpath(path) if path else os.sep
+    while True:
+        if os.path.lexists(probe):
+            name = os.path.basename(probe)
+            if name.swapcase() != name:
+                alt = os.path.join(os.path.dirname(probe), name.swapcase())
+                try:
+                    return os.path.lexists(alt) and os.path.samefile(alt, probe)
+                except OSError:
+                    return False
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return sys.platform in ("darwin", "win32")
+        probe = parent
+
+
 class _Ctx:
-    def __init__(self, root, home, branch, cwd):
+    def __init__(self, root, home, branch, cwd, extra_roots=()):
         self.root = os.path.realpath(root)
+        try:
+            self.roots = [self.root] + repo.extra_roots(extra_roots)
+        except ValueError as exc:
+            raise _Malformed(str(exc))
         self.home = (home or "").rstrip("/")
         self.homes = {self.home, os.path.realpath(home).rstrip("/")} if home else set()
+        # Sign-in paths are compared in lower case on a case-insensitive filesystem, where .CODEX/AUTH.JSON
+        # reaches .codex/auth.json. On a case-sensitive one the comparison stays exact.
+        self.ignore_case = _case_insensitive_fs(home or self.root)
         self.branch = branch
         self.base = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else self.root
+        # One expansion budget per guard call, shared by every glob in it. Glob expansion is off until the
+        # cheap checks have passed (see _decide), and the clock starts when it is switched on.
+        self.expand = False
+        self.deadline = None
+        self.visited = 0
+        self.max_entries = MAX_GLOB_ENTRIES
+        self.seconds = GLOB_SECONDS
+
+    def start_expansion(self):
+        self.expand = True
+        self.deadline = time.monotonic() + self.seconds
+
+    def fold(self, text):
+        return fold_text(text) if self.ignore_case else text
 
 
 class _State:
@@ -119,11 +211,11 @@ def _expand(text, home):
 
 
 def _signin_targets(ctx):
-    return [home + "/" + rel for home in ctx.homes for rel in SIGNIN_RELS]
+    return [ctx.fold(home + "/" + rel) for home in ctx.homes for rel in SIGNIN_RELS]
 
 
 def _signin_hit(text, ctx):
-    norm = re.sub(r"/{2,}", "/", _expand(text, ctx.home))
+    norm = ctx.fold(re.sub(r"/{2,}", "/", _expand(text, ctx.home)))
     candidates = [norm]
     for tok in re.split(r"[\s'\"=:;|&<>()`,]+", norm):
         if "/" in tok:
@@ -131,18 +223,154 @@ def _signin_hit(text, ctx):
     return any(t in c for t in _signin_targets(ctx) for c in candidates)
 
 
-def _signin_path(path, ctx):
-    """True if an absolute, expanded path is, is inside, or could glob to a sign-in file."""
-    path = os.path.normpath(path)
-    variants = {path}
+def _literal_prefix(path):
+    """The components of path before the first one that holds a glob character. Unchanged without a glob."""
     if not any(ch in path for ch in GLOB_CHARS):
-        variants.add(os.path.realpath(path))
+        return path
+    kept = []
+    for part in path.split("/"):
+        if any(ch in part for ch in GLOB_CHARS):
+            break
+        kept.append(part)
+    prefix = "/".join(kept)
+    return prefix or ("/" if path.startswith("/") else ".")
+
+
+def _same_file_as_signin(path, ctx, literal=False):
+    """True if path, or a folder above it, is the same file as an existing sign-in path (os.path.samefile).
+
+    Catches any alias the filesystem itself merges: a hard link, or a spelling the folding missed. Only
+    stats paths. A path with a NUL is skipped. A path with a glob character is judged by its literal
+    ancestors, every component before the first glob character: `cache/*` is checked as `cache`, so a glob
+    through an alias of a sign-in folder is denied. literal=True skips that trimming, for a path that
+    is already a glob match (a file may be named `a*`).
+    """
+    if "\0" in path:
+        return False
+    if not literal:
+        path = _literal_prefix(path)
+    protected = []
+    for home in ctx.homes:
+        for rel in SIGNIN_RELS:
+            target = home + "/" + rel
+            if os.path.lexists(target):
+                protected.append(target)
+    if not protected:
+        return False
+    probe = path
+    while True:
+        if os.path.lexists(probe):
+            for target in protected:
+                try:
+                    if os.path.samefile(probe, target):
+                        return True
+                except OSError:
+                    continue
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return False
+        probe = parent
+
+
+def _expand_operand(operand, base, ctx):
+    """Expand a glob operand the way the shell does, component by component, and return the matches.
+
+    operand is the original text (never normalized). A relative operand starts at base, which stays
+    literal: a glob character in the base folder is not a pattern. A `..` component is kept as a name, so
+    the filesystem resolves it through the real, possibly symlinked, folder a wildcard matched. A dot name
+    matches only a pattern part that starts with a dot, and ** acts as *. Each entry listed counts against
+    one budget for the whole guard call (ctx: MAX_GLOB_ENTRIES entries and GLOB_SECONDS seconds, shared by
+    every operand, segment and nested shell); more than MAX_GLOB_MATCHES matches or the budget spent is
+    denied (fail closed). A folder that cannot be listed is skipped.
+    """
+    shown = operand if os.path.isabs(operand) else os.path.join(base or "", operand)
+
+    def too_many():
+        return _Malformed("the globs in this command need more than %d directory entries or %s seconds to "
+                          "expand (at %s), too many to check" % (ctx.max_entries, ctx.seconds, shown))
+
+    parts = [p for p in operand.split("/") if p not in ("", ".")]
+    frontier = ["/" if os.path.isabs(operand) else (base or ".")]
+    for index, part in enumerate(parts):
+        last = index == len(parts) - 1
+        nxt = []
+        for cur in frontier:
+            if not any(ch in part for ch in GLOB_CHARS):
+                nxt.append(os.path.join(cur, part))
+                continue
+            try:
+                entries = os.scandir(cur)
+            except (OSError, ValueError):
+                continue
+            with entries:
+                for entry in entries:
+                    ctx.visited += 1
+                    if ctx.visited > ctx.max_entries or time.monotonic() > ctx.deadline:
+                        raise too_many()
+                    name = entry.name
+                    if name.startswith(".") and not part.startswith("."):
+                        continue
+                    if not fnmatch.fnmatchcase(name, part):
+                        continue
+                    try:
+                        if not last and not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    nxt.append(os.path.join(cur, name))
+                    if len(nxt) > MAX_GLOB_MATCHES:
+                        raise _Malformed("the glob %s matches more than %d paths, too many to check"
+                                         % (shown, MAX_GLOB_MATCHES))
+        frontier = nxt
+    return [p for p in frontier if os.path.lexists(p)]
+
+
+def _glob_matches_signin(operand, base, ctx):
+    """Expand a glob operand (see _expand_operand) and check each match as a sign-in path.
+
+    A pattern that cannot be expanded keeps the earlier decision.
+    """
+    if "\0" in operand or (base and "\0" in base) or not ctx.expand:
+        return False
+    for match in _expand_operand(operand, base, ctx):
+        if _same_file_as_signin(match, ctx, literal=True):
+            return True
+        folded = {ctx.fold(os.path.normpath(match)), ctx.fold(os.path.realpath(match))}
+        for t in _signin_targets(ctx):
+            if any(p == t or p.startswith(t + "/") for p in folded):
+                return True
+    return False
+
+
+def _signin_path(operand, ctx, base=None):
+    """True if an expanded path operand is, is inside, or could glob to a sign-in file.
+
+    A relative operand is read against base, which stays literal. The operand is not normalized before
+    it is expanded or probed: `..` after a symlink goes through the real folder, as the shell does.
+    """
+    has_glob = any(ch in operand for ch in GLOB_CHARS)
+    if has_glob and POSIX_CLASS_RE.search(operand):
+        raise _Malformed("the operand %s has a POSIX character class or collating bracket expression "
+                         "([:, [= or [.), which the guard cannot expand, so it is denied" % operand)
+    full = operand if os.path.isabs(operand) else os.path.join(base or "", operand)
+    lit = _literal_prefix(operand)
+    lit_full = lit if os.path.isabs(lit) else os.path.join(base or "", lit)
+    if _same_file_as_signin(lit_full, ctx, literal=True):
+        return True
+    if has_glob:
+        # A glob: its literal ancestors still resolve through symlinks, and must not be a sign-in path.
+        variants = {os.path.normpath(full), os.path.realpath(lit_full)}
+    else:
+        variants = {os.path.normpath(full), os.path.realpath(full)}
+    variants = {ctx.fold(p) for p in variants}
     for t in _signin_targets(ctx):
         for p in variants:
             if p == t or p.startswith(t + "/"):
                 return True
-            if any(ch in p for ch in GLOB_CHARS) and (fnmatch.fnmatchcase(t, p) or fnmatch.fnmatchcase(t + "/x", p)):
+            if has_glob and (fnmatch.fnmatchcase(t, p) or fnmatch.fnmatchcase(t + "/x", p)):
                 return True
+    if has_glob and _glob_matches_signin(operand, base, ctx):
+        return True
     return False
 
 
@@ -157,7 +385,7 @@ def _signin_token(tok, st, ctx):
             e = _expand(c, ctx.home)
             if "$" in e:
                 # The directory is a variable: judge the part after it as a relative path.
-                if _signin_tail(re.sub(r"^.*\$(\{\w*\}|\w*)", "", e)):
+                if _signin_tail(re.sub(r"^.*\$(\{\w*\}|\w*)", "", e), ctx):
                     return True
                 continue
             if os.path.isabs(e):
@@ -166,21 +394,21 @@ def _signin_token(tok, st, ctx):
                 continue
             for b in st.possible():
                 if b is None:
-                    if _signin_tail(e):
+                    if _signin_tail(e, ctx):
                         return True
-                elif _signin_path(os.path.join(b, e), ctx):
+                elif _signin_path(e, ctx, b):
                     return True
     return False
 
 
-def _signin_tail(rel):
+def _signin_tail(rel, ctx):
     """With the directory unknown, True if a relative path could name a sign-in file: some run of
     its parts is the tail of a sign-in path, such as auth.json, .codex/auth.json or kiro-cli."""
-    comps = [x for x in os.path.normpath(rel.lstrip("/")).split("/") if x not in ("", ".", "..")]
+    comps = [ctx.fold(x) for x in os.path.normpath(rel.lstrip("/")).split("/") if x not in ("", ".", "..")]
     tails = set()
     for r in SIGNIN_RELS:
         parts = r.split("/")
-        tails.update("/".join(parts[k:]) for k in range(len(parts)))
+        tails.update(ctx.fold("/".join(parts[k:])) for k in range(len(parts)))
     for start in range(len(comps)):
         for end in range(start + 1, len(comps) + 1):
             head = "/".join(comps[start:end])
@@ -204,7 +432,8 @@ def _resolve(path, base, ctx):
 
 
 def _inside_root(real, ctx):
-    return real == ctx.root or real.startswith(ctx.root + os.sep)
+    """True if real is inside the root or one of the extra allowed roots (IAC-720)."""
+    return any(real == r or real.startswith(r + os.sep) for r in ctx.roots)
 
 
 def _outside_reason(path):
@@ -945,8 +1174,12 @@ def _title_paths(event):
     return [w for w in words if w and _TITLE_PATH_RE.search(w)]
 
 
-def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=()):
-    """Paths the tool names. Every path value must be readable; a write must name a target."""
+def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=(), has_cmd=False):
+    """Paths the tool names. Every path value must be readable; a write must name a target.
+
+    A call with a non-empty command string is a shell call (IAC-724), so a read that names no file is
+    allowed. A write still needs a target, from its input or its display title.
+    """
     paths = []
     if not is_pathy:
         if not isinstance(tool_input, dict):
@@ -967,7 +1200,7 @@ def _tool_paths(name, tool_input, is_write, is_pathy, title_paths=()):
         for key in PATCH_KEYS:
             if isinstance(tool_input.get(key), str):
                 paths.extend(_patch_paths(tool_input[key]))
-    if name in NEEDS_PATH and not paths:
+    if name in NEEDS_PATH and not paths and not has_cmd:
         raise _Malformed("the read names no file")
     if any(not p.strip() for p in paths):
         raise _Malformed("a path is empty")
@@ -995,13 +1228,24 @@ def _syntax_check(cmd):
         raise _Malformed("the command has a shell syntax error: %s" % first)
 
 
-def _decide(event, root, home, current_branch):
+def _decide(event, root, home, current_branch, extra_roots=()):
     name = _tool_name(event)
     tool_input = _tool_input(event)
     cwd = event.get("cwd")
     if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
         raise _Malformed("the event cwd is not a usable path")
-    ctx = _Ctx(root, home, current_branch, event.get("cwd"))
+    ctx = _Ctx(root, home, current_branch, event.get("cwd"), extra_roots)
+    # Two passes. The first runs every check except glob expansion (git writes, sign-in literals, writes
+    # outside the repo, for every segment). Only when nothing is denied does the second pass expand globs,
+    # under one budget for the whole call.
+    allow, reason = _check(event, name, tool_input, ctx)
+    if not allow:
+        return allow, reason
+    ctx.start_expansion()
+    return _check(event, name, tool_input, ctx)
+
+
+def _check(event, name, tool_input, ctx):
     is_shell_name = name in SHELL_TOOLS
     has_write_word = any(w in name for w in WRITE_WORDS)
     # A namespaced tool (`@server/tool`, `mcp__server__tool`) is not a write by its name alone: it is checked
@@ -1020,7 +1264,8 @@ def _decide(event, root, home, current_branch):
         if reason:
             return False, reason
 
-    paths = _tool_paths(name, tool_input, is_write, is_pathy, _title_paths(event))
+    paths = _tool_paths(name, tool_input, is_write, is_pathy, _title_paths(event),
+                        has_cmd=cmd is not None and bool(cmd.strip()))
     is_read = name in READ_TOOLS or bool(set(re.split(r"[^a-z0-9]+", name)) & READ_WORDS)
     # A write word wins over a read word. An unrecognized tool (not shell, write or read) that carries a
     # path is checked as a write.
@@ -1035,12 +1280,12 @@ def _decide(event, root, home, current_branch):
     return True, ""
 
 
-def decide(event, root, home, current_branch):
-    """Return (allow, reason)."""
+def decide(event, root, home, current_branch, extra_roots=()):
+    """Return (allow, reason). extra_roots are more repo roots where writes are allowed (--also-root)."""
     if not isinstance(event, dict):
         return False, _deny("input", "the hook input is not a JSON object.")
     try:
-        return _decide(event, root, home, current_branch)
+        return _decide(event, root, home, current_branch, extra_roots)
     except _Malformed as exc:
         return False, _deny("input", "%s." % exc)
 
@@ -1050,7 +1295,9 @@ def decide(event, root, home, current_branch):
 def _trace(path, event):
     tool_input = event.get("tool_input")
     keys = sorted(str(k) for k in tool_input.keys()) if isinstance(tool_input, dict) else []
-    line = json.dumps({"tool": event.get("tool_name"), "keys": keys})
+    has_command = isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str) \
+        and bool(tool_input["command"].strip())
+    line = json.dumps({"tool": event.get("tool_name"), "keys": keys, "has_command": has_command})
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
 
@@ -1064,12 +1311,24 @@ def _arg(argv, flag, default):
     return default
 
 
+def _args_all(argv, flag):
+    """Every value of a repeatable flag, in order."""
+    out = []
+    for i, tok in enumerate(argv):
+        if tok == flag:
+            if i + 1 >= len(argv):
+                raise ValueError("%s needs a value" % flag)
+            out.append(argv[i + 1])
+    return out
+
+
 def main(argv=None, stdin=None, stderr=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     stdin = stdin or sys.stdin
     stderr = stderr or sys.stderr
     try:
-        root = _arg(argv, "--root", "/work/crosscheck")
+        root = _arg(argv, "--root", repo.default_root())
+        extra = repo.extra_roots(_args_all(argv, "--also-root"))
         home = _arg(argv, "--home", os.path.expanduser("~"))
         trace = _arg(argv, "--trace-keys", None)
         text = stdin.read()
@@ -1082,7 +1341,7 @@ def main(argv=None, stdin=None, stderr=None):
             _trace(trace, event)
         cwd = event.get("cwd")
         found = repo.find_repo(cwd if isinstance(cwd, str) and cwd else root, root)
-        allow, reason = decide(event, root, home, repo.read_branch(found))
+        allow, reason = decide(event, root, home, repo.read_branch(found), extra)
     except Exception as exc:
         stderr.write("guard error: %s. Denied (fail closed).\n" % str(exc).replace("\n", " "))
         return 2

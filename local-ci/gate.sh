@@ -11,7 +11,7 @@ owner_email="36963345+pvnarp@users.noreply.github.com"
 # GitHub made the repo's first commit, so it is the one commit without a Linear id.
 initial_commit="d7aef657e8ae7dd850174a0d26efc3ff03458cea"
 subject_re='\((IAC|[A-Z]+)-[0-9]+\)( \(#[0-9]+\))?$'
-image="crosscheck-crew:0.13.1-1"
+image="crosscheck-crew:0.14.0-1"
 docker_bin="${GATE_DOCKER:-docker}"
 
 sha=$(git rev-parse --verify -q 'HEAD^{commit}') || { echo "gate: no HEAD" >&2; exit 2; }

@@ -164,3 +164,52 @@ Limits:
 - None of this has been replayed through live Crew dispatch yet. S3 recorded no write event, so if Crew sends
   ordinary writes without a target the guard can read, they will be denied, and that will show up on the
   first Crew task.
+
+## Run board (task 15.9 live check)
+
+On 2026-12-04, Claude Code opened the run board in the Crew host, with the installed app on main `f4ff0b4`, in Chromium at 1400 x 1000. It read three ledgers: take 1, take 2 and take 4.
+
+![The run board with three runs](img/run-board-1-board.png)
+
+- **Tiles:** "all runs" (3), "needs your approval" (1) and "sent back to a human" (2). Each one filtered the cards as labelled. The approval tile showed only take 2.
+
+  ![The needs-approval tile](img/run-board-2-needs-approval-tile.png)
+- **Approve:** clicking Approve on take 2 posted `POST /api/decision`. The ledger gained `{"kind": "decision", "run_id": "run-12-1-e2e-take2", "action": "approve"}`, and the card turned to "Approved, by you, Marked done on the next loop turn".
+  - This approval was a mistake by the tester: the owner had said not to approve take 2. Nothing ran from it, because no loop is running on that run.
+  - **Removed, on the owner's instruction (2026-12-04):** the stray approve line was deleted from take 2's ledger. The file was backed up first, outside the repo, and the other four lines are byte-identical to the backup. The board shows take 2 as "Ready for approval" again. Nothing else in take 2 was changed.
+- **Send back:** "Give this to Kiro as one more round" on take 1 posted a decision. The ledger gained `{"kind": "decision", "run_id": "run-12-1-e2e", "action": "give_to_kiro", "finding_id": "2.1"}`.
+
+  ![The board after both decisions](img/run-board-3-after-decisions.png)
+- **No errors:** none in the page or console during the check.
+- **Found, not fixed:** on take 4, the "Needs a human" card says "The review still found problems after the one fix round". In fact review 2 passed and the run stopped at `approval_unavailable`. The sentence should follow the outcome reason.
+- **Not tested:**
+  - the loop acting on a decision at its next turn;
+  - a second decision on the same run (the 409 refusal);
+  - dark mode;
+  - phone width.
+
+## End-to-end run (task 12.1)
+
+Take 4, 2026-12-04, run by Claude Code on the owner's go-ahead, through the app's own workflow script in Crew (Crew 0.14.1). Crew workflow `wf_000002`, Crosscheck run `run-20261204135610`, on the sample at `.crosscheck/e2e/sample` (baseline `954f8da`), task 1 "Tokenize", reviewer `codex`.
+
+- **Setup:** two folders were added to Crew's `agent.subagent_cwd_allowed_roots`: the app folder and the sample repo. Without them, take 3 (`wf_000001`) was refused at its first step with `WorkflowSpawnRefused`. The original config is backed up, and the owner will revert the setting after submission.
+- **Steps seen, in order:**
+
+  | Step | Outcome |
+  | --- | --- |
+  | next-task | ok |
+  | build (crosscheck-builder) | ok |
+  | gate 1 | exit 0, 7 tests |
+  | review 1 (codex) | NEEDS_CHANGES, one P2 finding at `src/wordfreq.py:17`: `isdecimal()` drops `²` (requirement 1.2) |
+  | fix (crosscheck-builder) | `isdigit()`, plus a superscript test |
+  | gate 2 | exit 0, 8 tests |
+  | review 2 (codex) | PASS, "No findings." |
+  | approve | `approval_unavailable` |
+
+  Final outcome: `needs_human`.
+- **Guard:** it blocked the builder's own `python3 -m unittest` twice, under the rule `deny shell matching "python3 *"`, so the builder never ran the tests itself. The gate ran them.
+- **Cost:** about 5.44 Kiro credits for the conductor chat. The workflow recorded no per-step credits.
+- **Not seen:**
+  - a person answering a Crew approval gate: the workflow's `ctx.approve` was not available, which is why the run is `needs_human`;
+  - a merge.
+- **Not standard:** the conductor passed the script text with its comments and docstrings removed. It reported the code as otherwise identical, which was not checked.
